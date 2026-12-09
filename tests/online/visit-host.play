@@ -1,0 +1,25 @@
+# viewport 900x760
+until 420 Discovery Merge
+touch =Play
+until 120 Choose a mode
+touch Cabinet visits. Visit another cabinet and leave a gift.
+until 120 =Create private visit
+save visits-host-signed-in
+touch =Create private visit
+until 300 Visit code:
+save visits-host-room
+until 2500 beta
+touch =Start
+until 600 =Your cabinet
+touch =Your cabinet
+until 180 Field Brush, tier 1, row 2, column 2
+touch =Field Brush, tier 1, row 2, column 2
+touch =Field Brush, tier 1, row 2, column 3
+until 180 Surveyor’s Pick, tier 2, row 2, column 3
+touch =Surveyor’s Pick, tier 2, row 2, column 3
+touch =Leave selected curiosity
+until 180 Gift placed: Surveyor’s Pick
+expect Surveyor’s Pick, tier 2, row 1, column 2
+save gift-on-visited-tray
+until 1200 Gift received: Cabinet Fern
+save gifts-exchanged

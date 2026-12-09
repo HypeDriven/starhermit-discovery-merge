@@ -1,0 +1,25 @@
+# A pair is refused until the player generates a third Field Brush.
+# viewport 1200x1200
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch =Challenge. Move limits, speed targets, dense boards · ranked
+until 90 3× · I
+touch =3× · I. merge identical pieces (3×)
+until 90 Unranked
+touch =Start
+until 300 =Go!
+frames 60
+touch =Field Brush, tier 1, row 2, column 1
+touch =Field Brush, tier 1, row 2, column 2
+until 90 merge identical pieces (3×)
+expect =Field Brush, tier 1, row 2, column 2
+touch Field Kit generator for
+frames 25
+touch =Field Brush, tier 1, row 2, column 1
+touch =Field Brush, tier 1, row 2, column 2
+until 120 =Surveyor’s Pick, tier 2, row 2, column 2
+frames 20
+touch =Surveyor’s Pick, tier 2, row 2, column 2
+touch =Deliver selected piece
+until 120 Cabinet restored!

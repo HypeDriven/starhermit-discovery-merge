@@ -31,6 +31,7 @@ import {
 } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
 import { CHAINS, THEMES, itemIcon } from "../src/content.js";
+import type { galleryItems } from "../src/gallery.js";
 import { fillIcon, whenIcons } from "./icons.ts";
 import type { Look } from "./quality.ts";
 
@@ -39,7 +40,7 @@ const CELL = 1.15;
 const PIECE_Y = 0.22;
 const MOTES = 90;
 
-export interface Item { id: string; kind: "piece" | "generator" | "crate"; chain?: string; tier?: number; webbed?: boolean }
+export interface Item { id: string; kind: "piece" | "generator" | "crate"; chain?: string; tier?: number; webbed?: boolean; sealCost?: number }
 export interface BoardState { cells: (Item | null)[] }
 export interface LevelLike { cols: number; rows: number; theme: string }
 export interface RulesEvent { type: string; item?: Item; to?: number; cell?: number; unwebbed?: boolean }
@@ -364,9 +365,9 @@ function buildBoard(): void {
   }
 }
 
-let props: { group: Group; art: Mesh }[] = [];
+let props: { group: Group; art: Group }[] = [];
 let lamp: { group: Group; light: PointLight; glass: Mesh<MeshStandardMaterial> } | null = null;
-let restoration = 0;
+let restoration: ReturnType<typeof galleryItems> = [];
 let sceneRadius = 6;
 /** The cabinet surround, the restoration pedestals (shown with Journey progress) and the lantern. */
 function buildDiorama(): void {
@@ -388,28 +389,50 @@ function buildDiorama(): void {
   wall.receiveShadow = d;
   wall.movable = false;
   dio.add(wall);
-  // Eight pedestals with artefacts round the tray; restoration shows a share of them.
+  // The floor plan's restored pedestals sit behind the tray.
   const propMat = std({ color: theme.key, roughness: 0.35, metalness: 0.6, emissive: theme.key, emissiveIntensity: d ? 0.35 : 0.12 }, 0.9);
   const pedMat = std({ color: theme.cellAlt, roughness: 0.85, map: d ? woodTexture() : null }, 0.2);
   const r = Math.max(level.cols, level.rows) * CELL * 0.5 + 2.2;
   sceneRadius = r + 0.8;
   const ps = look.budget.propSegs;
-  for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * PI * 2 + PI / 8;
+  const halfTray = level.cols * CELL / 2;
+  const trayBack = -level.rows * CELL / 2;
+  const lensMat = new MeshStandardMaterial({ color: 0xf59742, emissive: 0xf59742, emissiveIntensity: 0.65, roughness: 0.45 });
+  for (let i = 0; i < restoration.length; i++) {
+    const exhibit = restoration[i]!;
     const g = new Group();
     const ped = new Mesh(new CylinderGeometry(0.3, 0.4, 0.8, d ? ps : Math.min(10, ps)), pedMat);
     ped.castShadow = d;
     ped.receiveShadow = d;
     ped.movable = false; // its artefact turns; the pedestal does not
-    const shape = i % 3 === 0 ? new IcosahedronGeometry(0.28, 0)
-      : i % 3 === 1 ? new ConeGeometry(0.22, 0.55, 8) : new TorusKnotGeometry(0.16, 0.06, ps * 3, Math.max(6, Math.round(ps / 2)));
-    const art = new Mesh(shape, propMat);
+    const art = new Group();
+    if (exhibit.id === "lantern" && !exhibit.upgraded) {
+      const glass = new Mesh(new CylinderGeometry(0.18, 0.21, 0.34, 8), lensMat);
+      const foot = new Mesh(new CylinderGeometry(0.24, 0.26, 0.09, 10), propMat);
+      foot.position.y = -0.18;
+      const cap = new Mesh(new ConeGeometry(0.25, 0.17, 10), propMat);
+      cap.position.y = 0.22;
+      const handle = new Mesh(new TorusGeometry(0.09, 0.022, 6, 10), propMat);
+      handle.position.y = 0.35;
+      art.add(glass, foot, cap, handle);
+    } else if (exhibit.id === "lantern") {
+      const dial = new Mesh(new CylinderGeometry(0.23, 0.24, 0.07, 16), propMat);
+      const needle = new Mesh(new ConeGeometry(0.045, 0.28, 4), lensMat);
+      needle.rotation.x = PI / 2;
+      needle.position.y = 0.055;
+      art.add(dial, needle);
+    } else {
+      const shape = i % 3 === 0 ? new IcosahedronGeometry(0.28, 0)
+        : i % 3 === 1 ? new ConeGeometry(0.22, 0.55, 8) : new TorusKnotGeometry(0.16, 0.06, ps * 3, Math.max(6, Math.round(ps / 2)));
+      const mesh = new Mesh(shape, propMat);
+      mesh.castShadow = d;
+      art.add(mesh);
+    }
     art.position.y = 0.75;
-    art.castShadow = true;
+    art.scale.setScalar(exhibit.upgraded ? 1.45 : 1);
     g.add(ped);
     g.add(art);
-    g.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
-    g.visible = false;
+    g.position.set((exhibit.x / 50 - 1) * (halfTray + 0.8), 0, trayBack - 1.65 + exhibit.y * 0.011);
     dio.add(g);
     props.push({ group: g, art });
   }
@@ -431,14 +454,9 @@ function buildDiorama(): void {
     dio.add(lg);
     lamp = { group: lg, light, glass };
   }
-  applyRestoration();
   scene.add(dio);
   diorama = dio;
   fitShadow();
-}
-function applyRestoration(): void {
-  const n = Math.round(restoration * props.length);
-  props.forEach((p, i) => { p.group.visible = i < n; });
 }
 /** Fit the key light's orthographic shadow box tightly around the tray + props (as src/render.js did). */
 function fitShadow(): void {
@@ -466,7 +484,7 @@ function makeItemMesh(item: Item): ItemMesh {
     const body = new Mesh(g.piece, mat);
     body.castShadow = true;
     body.position.y = PIECE_Y;
-    const label = new Mesh(new PlaneGeometry(0.62, 0.62), new MeshBasicMaterial({ map: labelTexture(item.chain!, item.tier!, highContrast) }));
+    const label = new Mesh(new PlaneGeometry(0.76, 0.76), new MeshBasicMaterial({ map: labelTexture(item.chain!, item.tier!, highContrast) }));
     label.rotation.x = -PI / 2;
     label.position.y = PIECE_Y + 0.205;
     group.add(body);
@@ -507,7 +525,8 @@ function makeItemMesh(item: Item): ItemMesh {
       out.gem = gem;
     }
   } else {
-    const body = new Mesh(g.crate, std({ color: d ? 0x7a5e40 : 0x5a4632, roughness: 0.95, map: d ? plankTexture() : null }, 0.15));
+    const color = item.sealCost ? 0x354c74 : d ? 0x7a5e40 : 0x5a4632;
+    const body = new Mesh(g.crate, std({ color, roughness: 0.95, map: d && !item.sealCost ? plankTexture() : null }, 0.15));
     body.castShadow = true;
     body.receiveShadow = d;
     body.position.y = 0.18;
@@ -516,6 +535,11 @@ function makeItemMesh(item: Item): ItemMesh {
     band.position.y = 0.18;
     group.add(body);
     group.add(band);
+    if (item.sealCost) {
+      const handle = new Mesh(new BoxGeometry(0.26, 0.08, 0.15), std({ color: 0xe2c172, metalness: 0.6, roughness: 0.4 }, 0.7));
+      handle.position.y = 0.51;
+      group.add(handle);
+    }
   }
   return out;
 }
@@ -723,9 +747,8 @@ export function setLevel(l: LevelLike, s: BoardState): void {
   selectRing.visible = targetRing.visible = hintRing.visible = false;
   frameCamera(true);
 }
-export function setRestoration(fraction: number): void {
-  restoration = Math.max(0, Math.min(1, fraction));
-  applyRestoration();
+export function setRestoration(exhibits: ReturnType<typeof galleryItems>): void {
+  restoration = exhibits;
 }
 /** The latest state and the events that led to it (src/render.js syncState): items reconcile, effects play. */
 export function syncState(s: BoardState, events: RulesEvent[] = []): void {

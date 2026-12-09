@@ -35,25 +35,28 @@ import { openLocalizedOptions as __l10nOptions } from "./l10n/menu.ts";
 // the toasts. The browser's media queries are layouts picked by the window's
 // logical size: wide (≥ 1024 px: rails beside the board), compact (drawers
 // and the tray); the left-handed option swaps the rails and the tray.
-import { frame, strings } from "starhermit:engine";
+import { clipboard, frame, openMenu, strings } from "starhermit:engine";
 import { bindingLabel, requestRebind } from "starhermit:input";
+import { player } from "starhermit:platform";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { ACHIEVEMENTS, loadSnapshot } from "../src/persist.js";
-import { CHAINS, CHAIN_IDS, CHALLENGES, JOURNEY_COUNT, PRACTICE_DIFFICULTIES, THEMES, itemIcon, journeyLevel, tutorialLevels } from "../src/content.js";
-import { totalScore } from "../src/engine/rules.js";
+import { CHAINS, CHAIN_IDS, CHALLENGES, FORTNIGHT_CHAIN_IDS, HIDDEN_BOARDS, JOURNEY_COUNT, PRACTICE_DIFFICULTIES, THEMES, catalogLevel, fortnightWindow, itemIcon, journeyLevel, tutorialLevels } from "../src/content.js";
+import { CATALOG_COUNT, CATALOG_STAGES_PER_WING, CATALOG_WINGS } from "../src/catalog.js";
+import { canSendApprentice, totalScore } from "../src/engine/rules.js";
 import { drawIcon } from "./icons.ts";
 import { N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
-  PRACTICE_LABELS, app, canDeliver, cellLabel, cellTap, chainName, closeModal, copyInvite, copySeed, countdownText, deliverSelected,
-  displayName, doUndo, eraseProgress, finishLevel, fmtTime, goHome, guestName, hasNext, itemName, leaderboardLine, leaveRound,
-  lessonClosing, levelName, mergeTargets, nextStage, openChallenge, openDailySetup, openModal, openModeSetup, openPause, openStage,
+  PRACTICE_LABELS, actionsText, app, lastPlayed, nextStageIndex, recipeText, backFromSetup, canDeliver, deliverCell, deliverTo, canOpenHidden, catalogStageOpen, cellLabel, cellTap, chainName, closeModal, copyInvite, copySeed, countdownText, deliverSelected,
+  dispatch, displayName, doUndo, eraseProgress, finishLevel, fmtTime, goHome, guestName, hasNext, itemName, leaderboardLine, leaveRound,
+  lessonClosing, levelName, mergeTargets, moveExhibit, nextStage, openCatalogStage, openChallenge, openDailySetup, openHiddenBoard, openHiddenPanel, openModal, openModeSetup, openPause, openStage,
   options, playSharedSeed, replayTutorials, resetCamera, resultHeadline, resultsHome, resumeRound, resumeSnapshot, retry, save, show,
-  showHint, signIn, startLevel, startPractice, tutorialLine, undoShown, type Level, type Request,
+  restoredExhibits, showGalleryAfterResult, showHiddenPanelAfterResult, showHint, sideRequests, signIn, startLevel, startPractice, toast, tripleRule, tutorialLine, undoShown, type Apprentice, type Level, type Request,
 } from "./main.ts";
 import { ink } from "./style.ts";
+import { createVisit, endVisit, enterVisits, giveVisitItem, joinVisit, leaveVisitRoom, myVisitSeat, openVisit, startVisit, visit, visitCell } from "./visits.ts";
 
 // ------------------------------------------------------------------ layout
 interface Layout { lw: number; lh: number; sc: number; ox: number; oy: number; wide: boolean; phone: boolean; shortLand: boolean }
@@ -127,6 +130,7 @@ function drawScreensImmediate(): void {
   const f = frame();
   const P = ink(pr().highContrast);
   app.requestRects = [];
+  app.cellRects = [];
   app.drawerRect = null;
   if (app.screen !== "play") draw.rect(0, 0, f.width, f.height, P.bg);
   const top = topbar(L);
@@ -134,6 +138,9 @@ function drawScreensImmediate(): void {
     case "title": titleScreen(L, top); break;
     case "modes": modesScreen(L, top); break;
     case "journey": journeyScreen(L, top); break;
+    case "catalog": catalogScreen(L, top); break;
+    case "visits": visitsScreen(L, top); break;
+    case "hidden": hiddenScreen(L, top); break;
     case "setup": setupScreen(L, top); break;
     case "play": playScreen(L, top); break;
     case "results": resultsScreen(L, top); break;
@@ -237,11 +244,20 @@ function titleScreen(L: Layout, top: number): void {
     art("title-art", "assets/key-art.webp", heroW, heroH, 16);
     para(T("Restore the explorer’s cabinet, one merge at a time."), Math.min(w, 340), "dim", "tagline", true);
     button({ id: "btn-play", text: T("Play"), style: ["primary", "big"], act: () => show("modes", "mode-learn") });
+    if (done > 0 && done < JOURNEY_COUNT) {
+      const next = nextStageIndex();
+      button({ id: "btn-continue", text: `${T("Next stage")}: ${levelName(journeyLevel(next) as Level)}`, style: ["primary"], act: () => openStage(next) });
+    }
+    if (loadSnapshot()) button({ id: "btn-resume", text: T("Resume paused board"), style: ["primary"], act: resumeSnapshot });
     const cards: [string, string, string, () => void][] = [
       ["btn-daily", T("Daily Cabinet"), d?.completed ? T("Done today — best {score}", { score: d.score }) : T("One shared seed per UTC day"), openDailySetup],
-      ["btn-journey", T("Journey"), T("{done} / {total} stages restored", { done, total: JOURNEY_COUNT }), () => show("journey", "stage-1")],
+      ["btn-journey", T("Journey"), T("{done} / {total} stages restored", { done, total: JOURNEY_COUNT }), () => openModeSetup("journey")],
       ["btn-profile", T("Curator Profile"), displayName(), () => openModal("profile")],
     ];
+    if (done > 0) cards.push(["btn-gallery", T("Furnishings"), T("Arrange restored exhibits"), () => openModal("gallery")]);
+    if (canOpenHidden(0)) cards.push(["btn-hidden", T("Hidden panel"), T("{done} of {total} compartments restored", {
+      done: HIDDEN_BOARDS.filter((board) => save.hiddenBoards[board.id]).length, total: HIDDEN_BOARDS.length,
+    }), openHiddenPanel]);
     const cw = Math.min(200, w);
     const cols = Math.max(1, Math.floor((w + 13) / (cw + 13)));
     ui.column("title-cards", () => {
@@ -253,12 +269,12 @@ function titleScreen(L: Layout, top: number): void {
     if (!platform.signedIn()) plat.push({ id: "btn-signin", text: strings.t("starhermit.signIn"), style: ["card-btn"], act: signIn });
     if (platform.inviteLink()) plat.push({ id: "btn-invite", text: strings.t("starhermit.invite"), style: ["card-btn"], act: copyInvite });
     if (plat.length) flow("title-platform", plat, w, "center");
-    if (loadSnapshot()) button({ id: "btn-resume", text: T("Resume paused board"), style: ["primary"], act: resumeSnapshot });
   }, true);
 }
 
 // ------------------------------------------------------------------ modes, journey, set-up
 function modesScreen(L: Layout, top: number): void {
+  const fortnight = fortnightWindow(platform.todayUTC());
   const modes: [string, string, string][] = [
     ["learn", N("Learn"), N("Interactive lessons — one rule at a time")],
     ["journey", N("Journey"), N("Authored stages with mastery tests · ranked")],
@@ -266,12 +282,135 @@ function modesScreen(L: Layout, top: number): void {
     ["practice", N("Practice"), N("Your difficulty, undo allowed · unranked")],
     ["challenge", N("Challenge"), N("Move limits, speed targets, dense boards · ranked")],
     ["scores", N("Score Chase"), N("Leaderboards & shareable seeds")],
+    ["fortnight", N("Fortnight Cabinet"), T("Next rotation {date} UTC", { date: fortnight.next })],
+    ["catalog", N("Expanded Catalog"), T("{n} commission boards", { n: CATALOG_COUNT })],
+    ["visits", N("Cabinet visits"), N("Visit another cabinet and leave a gift.")],
   ];
   page("modes", L, top, 960, (w) => {
     heading("h2", T("Choose a mode"), w, "modes-h");
     cardGrid("mode-grid", 240, w, modes.length, (i, cw) => { const [m, t, s] = modes[i]!; cardButton(`mode-${m}`, T(t), T(s), cw, () => openModeSetup(m)); });
     backButton(w, goHome);
   });
+}
+
+function catalogTabs(width: number): void {
+  flow("catalog-wings", CATALOG_WINGS.map((wing, index) => ({
+    id: `catalog-wing-${index}`,
+    text: T(THEMES.find((theme) => theme.id === wing.theme)!.name),
+    style: [app.catalogWing === index ? "primary" : "ghost"],
+    act: () => { app.catalogWing = index; },
+  })), width);
+}
+
+function catalogScreen(L: Layout, top: number): void {
+  page("catalog", L, top, 920, (w) => {
+    heading("h2", T("Expanded Catalog"), w);
+    para(T("{done} / {total} stages restored", { done: Object.keys(save.catalog).length, total: CATALOG_COUNT }), w, "dim");
+    catalogTabs(w);
+    const wing = CATALOG_WINGS[app.catalogWing]!;
+    wing.families.forEach((family, localIndex) => {
+      para(T(family[1]!), w, "h3-accent");
+      cardGrid(`catalog-family-${family[0]}`, 165, w, 3, (phase, width) => {
+        const index = app.catalogWing * CATALOG_STAGES_PER_WING + localIndex * 3 + phase;
+        const level = catalogLevel(index) as Level;
+        const done = save.catalog[index];
+        const locked = !catalogStageOpen(index);
+        const subtitle = done ? T("Complete ✓") : locked ? T("Locked") : "";
+        cardButton(`catalog-stage-${index + 1}`, levelName(level), subtitle, width, () => openCatalogStage(index), { disabled: locked });
+      });
+    });
+    backButton(w, () => show("modes", "mode-catalog"));
+  });
+}
+
+function visitsScreen(L: Layout, top: number): void {
+  page("visits", L, top, 660, (w) => {
+    heading("h2", T("Cabinet visits"), w);
+    const me = player();
+    if (!me) {
+      para(T("Sign in to visit another cabinet."), w, "dim");
+      button({ id: "visit-signin", text: strings.t("starhermit.signIn"), act: signIn });
+    } else if (visit.sessionId) {
+      visitTray(w);
+      button({ id: "visits-return", text: T("Back"), style: ["ghost"], act: () => enterVisits() });
+      return;
+    } else if (visit.room) {
+      const room = visit.room;
+      para(room.participants.map(({ displayName }) => displayName).join(" · "), w, "body");
+      if (room.joinCode) {
+        const code = room.joinCode;
+        para(T("Visit code: {code}", { code }), w);
+        button({ id: "visit-copy", text: T("Copy visit code"), style: ["ghost"], act: () => {
+          try { clipboard.writeText(code); toast(strings.t("starhermit.inviteCopied")); }
+          catch { toast(T("Visit code: {code}", { code })); }
+        } });
+      }
+      if (room.participants.length < 2 || room.hostUserId !== me.userId) para(T("Waiting for the visit to start…"), w, "dim");
+      if (room.hostUserId === me.userId) button({ id: "visit-start", text: T("Start"), style: ["primary"], act: startVisit, disabled: visit.busy || room.participants.length !== 2 });
+      button({ id: "visit-leave", text: T("Leave visit"), style: ["ghost"], act: leaveVisitRoom, disabled: visit.busy });
+    } else {
+      button({ id: "visit-create", text: T("Create private visit"), style: ["primary"], act: createVisit, disabled: visit.busy });
+      visit.code = ui.textField(T("Visit code"), visit.code, { maxChars: 24, width: Math.min(240, w) });
+      button({ id: "visit-join", text: T("Join visit"), act: joinVisit, disabled: visit.busy || !visit.code.trim() });
+      visit.sessions.forEach((session) => {
+        const other = session.players.find((participant) => participant.userId !== me.userId);
+        if (other) cardButton(`visit-session-${session.sessionId}`, T("Resume visit with {name}", { name: other.username }), "", w, () => openVisit(session.sessionId));
+      });
+    }
+    if (visit.error) para(T("The visit is unavailable."), w, "dim");
+    backButton(w, () => show("modes", "mode-visits"));
+  });
+}
+
+function visitTray(w: number): void {
+  const view = visit.view;
+  if (!view || myVisitSeat() < 0) {
+    para(T(visit.error ? N("The visit is unavailable.") : N("Connecting to visit…")), w, "dim");
+    return;
+  }
+  const seat = myVisitSeat();
+  const index = visit.viewingPeer ? 1 - seat : seat;
+  const tray = view.trays[index]!;
+  flow("visit-tabs", [
+    { id: "visit-own", text: T("Your cabinet"), style: [visit.viewingPeer ? "ghost" : "primary"], act: () => { visit.selected = -1; visit.viewingPeer = false; } },
+    { id: "visit-other", text: T("{name}’s cabinet", { name: view.trays[1 - seat]!.name }), style: [visit.viewingPeer ? "primary" : "ghost"],
+      act: () => { visit.selected = -1; visit.viewingPeer = true; } },
+  ], w);
+  const gap = 8, width = Math.min(82, (w - (tray.cols - 1) * gap) / tray.cols);
+  ui.grid("visit-tray", () => {
+    for (const [cell, item] of tray.cells.entries()) {
+      const pos = T("row {row}, column {col}", { row: Math.floor(cell / tray.cols) + 1, col: cell % tray.cols + 1 });
+      const label = !item ? T("Empty cell, {pos}", { pos }) : item.kind === "generator"
+        ? T("Field Kit generator for {chain}, {pos}. Activate to produce an item.", { chain: chainName(item.chain), pos })
+        : T("{name}, tier {tier}, {pos}", { name: itemName(item.chain, item.tier), tier: item.tier + 1, pos });
+      const symbol = !item ? "" : item.kind === "generator" ? "⚙️" : itemIcon(item.chain, item.tier);
+      const res = ui.id(`visit-cell-${cell}`).widget(label, {
+        role: visit.viewingPeer || view.ended ? "image" : "button", size: { width, height: width },
+        style: item?.kind === "generator" ? "dm-cell-gen" : "dm-cell", disabled: visit.pending,
+        draw: (rect, state) => {
+          if (symbol) drawIcon(symbol, rect.x + rect.width * 0.20, rect.y + rect.height * 0.20, rect.width * 0.60);
+          if (!visit.viewingPeer && visit.selected === cell) draw.strokeRoundRect(rect.x, rect.y, rect.width, rect.height, 7 * state.scale, "#fff2b0", 2 * state.scale);
+        },
+      });
+      if (res.activated) visitCell(cell);
+    }
+  }, { columns: Array.from({ length: tray.cols }, () => width), gap });
+  const offered = view.gifts[seat], received = view.gifts[1 - seat];
+  if (offered) para(T("Gift placed: {name}", { name: itemName(offered.chain, offered.tier) }), w, "body");
+  if (received) para(T("Gift received: {name}", { name: itemName(received.chain, received.tier) }), w, "body");
+  if (view.ended) { para(T("The visit ended."), w, "dim"); return; }
+  if (!visit.viewingPeer && !offered) {
+    const item = visit.selected >= 0 ? tray.cells[visit.selected] : null;
+    para(T("Merge two items to make a gift."), w, "dim");
+    button({ id: "visit-gift", text: T("Leave selected curiosity"), style: ["primary"], act: giveVisitItem,
+      disabled: visit.pending || item?.kind !== "piece" || item.tier < 1 });
+  }
+  if (visit.error) {
+    const message = visit.error.includes("visit-tray-full") ? T("This cabinet has no free space.")
+      : visit.error.includes("visit-changed") ? T("The trays changed. Try again.") : T("The visit is unavailable.");
+    para(message, w, "dim");
+  }
+  button({ id: "visit-end", text: T("End visit"), style: ["ghost"], act: endVisit, disabled: visit.pending });
 }
 function journeyScreen(L: Layout, top: number): void {
   let firstLocked = -1;
@@ -300,12 +439,27 @@ function journeyScreen(L: Layout, top: number): void {
           ...(locked ? { disabled: true } : {}),
           content: () => ui.column(`st-${idx}`, () => {
             para(`${idx + 1}. ${name}`, inner, "card-title", undefined, true);
-            para(done ? `★ ${done.score}` : lvl.moveLimit ? "◆ " + T("mastery") : "·", inner, "stars", undefined, true);
+            para(done ? `${lvl.parActions ? starsFor(done.moves, lvl.parActions) : "★"} ${done.score}` : lvl.moveLimit ? "◆ " + T("mastery") : "·", inner, "stars", undefined, true);
           }, { spacing: 2, align: "center", width: inner }),
         })) openStage(idx);
       }, 8);
     });
     backButton(w, () => show("modes", "mode-journey"));
+  });
+}
+
+function hiddenScreen(L: Layout, top: number): void {
+  page("hidden", L, top, 704, (w) => {
+    heading("h2", T("Hidden panel"), w);
+    para(T("Clear the cobwebs to uncover a statue for your Codex."), w, "dim");
+    HIDDEN_BOARDS.forEach((board, index) => {
+      if (canOpenHidden(index)) {
+        cardButton(`hidden-${board.id}`, T(board.name), save.hiddenBoards[board.id] ? T("Complete ✓") : T("Search compartment"),
+          Math.min(w, 520), () => openHiddenBoard(index));
+      }
+    });
+    if (!canOpenHidden(HIDDEN_BOARDS.length - 1)) para(T("Restore the previous compartment to open the next one."), w, "dim");
+    backButton(w, goHome);
   });
 }
 
@@ -322,8 +476,12 @@ function setupScreen(L: Layout, top: number): void {
       const level = v.level;
       heading("h3", levelName(level), w);
       const n = level.requests.length;
-      para(T("Board {cols}×{rows}. You will {mechanics}.", { cols: level.cols, rows: level.rows, mechanics: level.mechanics.map((m) => T(MECHANIC_TEXT[m] || m)).join(T("; ")) }) + " " +
+      const mechanics = level.mechanics.filter((m) => m !== "drawers")
+        .map((m) => m === "merge" && level.mergeCount === 3 ? tripleRule() : T(MECHANIC_TEXT[m] || m));
+      para(T("Board {cols}×{rows}. You will {mechanics}.", { cols: level.cols, rows: level.rows, mechanics: mechanics.join(T("; ")) }) + " " +
         T(n === 1 ? N("Complete the {n} request to finish.") : N("Complete all {n} requests to finish."), { n }), w, "dim");
+      if (level.mechanics.includes("drawers")) para(T("Discover new items. Spend discoveries to open drawers."), w, "dim");
+      if (level.apprenticeDocks) para(T("Send apprentices to deliver curiosities. Merge two to reach farther."), w, "dim");
       const meta: [string, string][] = [
         ["⏱️", T("about {n} min", { n: Math.max(1, Math.round((level.parSeconds || 120) / 60)) })],
         ["👤", T("1 player")],
@@ -356,10 +514,17 @@ function setupScreen(L: Layout, top: number): void {
       }
     } else if (v.kind === "challenge") {
       heading("h3", T("Challenges"), w);
+      const cardWidth = Math.min(w, 520);
       para(T("Constrained goals. Ranked."), w, "dim");
-      for (const c of CHALLENGES) cardButton(`challenge-${c.id}`, T(c.name), T(c.blurb), Math.min(w, 520), () => openChallenge(c.id));
+      for (const c of CHALLENGES.filter((challenge) => !challenge.triple && !challenge.sealed && !challenge.apprentice)) {
+        cardButton(`challenge-${c.id}`, T(c.name), challengeBlurb(c.id, T(c.blurb)), cardWidth, () => openChallenge(c.id));
+      }
+      para(T("Unranked — no effect on rating"), w, "dim");
+      for (const c of CHALLENGES.filter((challenge) => challenge.triple || challenge.sealed || challenge.apprentice)) {
+        cardButton(`challenge-${c.id}`, c.triple ? c.name : T(c.name), c.triple ? tripleRule() : T(c.blurb), cardWidth, () => openChallenge(c.id));
+      }
     } else scoresBody(w);
-    backButton(w, () => show("modes"));
+    backButton(w, backFromSetup);
   });
 }
 /** Items at their widths in rows that wrap at `width`. */
@@ -403,6 +568,15 @@ function requestsRail(w: number, withLesson = true): void {
   const r = app.round!;
   const st = r.session.state;
   ui.style(__l10nStyle("h3")).heading(T("Requests"));
+  if (st.apprentices?.length === 2) {
+    button({ id: "fuse-apprentices", text: T("Merge apprentices"), style: ["small-btn"],
+      disabled: st.apprentices.some((helper) => !!helper.job) || r.lockMs > 0,
+      act: () => dispatch({ type: "apprentice-fuse" }) }, w);
+  }
+  for (const helper of st.apprentices ?? []) {
+    const carried = helper.job?.carried;
+    if (carried) para(T("Apprentice carrying {name}", { name: itemName(carried.chain, carried.tier) }), w, "small");
+  }
   for (const req of st.requests as Request[]) {
     const cls = req.done ? "request-done" : app.dragOver === req.id ? "request-hot" : "request-card";
     const inner = w - 24;
@@ -421,15 +595,184 @@ function requestsRail(w: number, withLesson = true): void {
       });
       wrapRow(`needs-${req.id}`, items, inner, 8);
       if (!req.done) {
-        const ok = canDeliver(req);
-        button({ id: `deliver-${req.id}`, text: ok ? T("Deliver selected piece") : T("Deliver (select a matching piece)"), style: ["small-btn"], disabled: !ok, act: () => { deliverSelected(req.id); ui.setFocus(null); } },
-          buttonWidth(T("Deliver (select a matching piece)"), ["small-btn"]) > inner ? inner : null);
+        const ready = deliverCell(req);
+        const it = ready >= 0 ? st.cells[ready] : null;
+        const want = req.needs.find((n, i) => req.progress[i]! < n.count)!;
+        const text = canDeliver(req) ? T("Deliver selected piece") : it && it.kind === "piece" ? T("Deliver {name}", { name: itemName(it.chain, it.tier) }) : `${T("Hint")}: ${itemName(want.chain, want.tier)}`;
+        button({ id: `deliver-${req.id}`, text, style: ["small-btn"], act: () => { deliverTo(req); ui.setFocus(null); } },
+          buttonWidth(text, ["small-btn"]) > inner ? inner : null);
+        if (st.apprentices) {
+          const need = req.needs.find((n, i) => req.progress[i]! < n.count)!;
+          button({ id: `apprentice-${req.id}`, text: T("Collect {name}", { name: itemName(need.chain, need.tier) }),
+            style: ["small-btn"], disabled: r.lockMs > 0 || !canSendApprentice(st, req.id),
+            act: () => { dispatch({ type: "apprentice-send", request: req.id }); app.drawer = null; ui.setFocus(null); } }, inner);
+        }
       } else para(T("Complete ✓"), inner, "small");
     }, { style: cls, width: w, spacing: 6 });
     if (!req.done) app.requestRects.push({ id: req.id, x: rect.x, y: rect.y, w: rect.width, h: rect.height });
   }
   if (!st.requests.length) para(T("Follow the lesson steps."), w, "dim");
+  if (!r.level.ranked && !r.level.tutorial && r.mode !== "catalog") sideRequestList(w, true);
   if (withLesson) lessonPanel(w);
+  if (withLesson && coachLine()) ui.column("coach-rail", () => para(coachLine()!, w - 24, "body", "coach-text"), { style: "tutorial", width: w });
+}
+function sideRequestList(w: number, onBoard: boolean): void {
+  const state = onBoard ? app.round?.session.state : undefined;
+  if (onBoard) ui.style(__l10nStyle("h3")).heading(T("Side requests"));
+  for (const order of sideRequests()) {
+    const eligible = !order.done && !!state?.sideOrders?.some((entry) => entry.id === order.id && !entry.done);
+    const request: Request = { id: order.id, needs: [{ chain: order.chain, tier: order.tier, count: 1 }], progress: [0], done: order.done };
+    if (onBoard && !eligible && !order.done) continue;
+    const ready = eligible && canDeliver(request);
+    const inner = w - 24;
+    const rect = ui.column(`side-${order.id}`, () => {
+      if (order.visitor) para(T("Daily visitor"), inner, "small");
+      ui.row(`side-item-${order.id}`, () => {
+        icon(itemIcon(order.chain, order.tier), 20);
+        para(itemName(order.chain, order.tier), inner - 28, "body");
+      }, { spacing: 8, width: inner, align: "center" });
+      if (order.done) para(T("Complete ✓"), inner, "small");
+      else if (eligible) button({ id: `deliver-${order.id}`, text: ready ? T("Deliver selected piece") : T("Deliver (select a matching piece)"),
+        style: ["small-btn"], disabled: !ready, act: () => { deliverSelected(order.id); ui.setFocus(null); } }, inner);
+      else if (onBoard) para(T("Unavailable in this cabinet"), inner, "small");
+    }, { style: order.done ? "request-done" : "request-card", width: w, spacing: 5 });
+    if (eligible) app.requestRects.push({ id: order.id, x: rect.x, y: rect.y, w: rect.width, h: rect.height });
+  }
+}
+const starsFor = (moves: number, par: number): string => {
+  const n = moves <= par ? 3 : moves <= Math.ceil(par * 1.25) ? 2 : 1;
+  return "★".repeat(n) + "☆".repeat(3 - n);
+};
+const starTarget = (par: number): string => `★★★ ≤ ${actionsText(par)}`;
+/** The first visit to a Journey stage that brings something new explains it. */
+function coachLine(): string | null {
+  const r = app.round!;
+  const i = r.journeyIndex;
+  if (r.mode !== "journey" || i === null || save.journey.completed[i]) return null;
+  if (i === 0) return `1. ${T("Tap a Field Kit")} → 2. ${T("Merge identical pieces")} → 3. ${T("Deliver requests")}`;
+  if (i === 5) return T("Crates block cells permanently. Work around them.");
+  if (i === 6) return T("Webbed pieces cannot move or be delivered. Merge a matching piece onto one to clear the web.");
+  return null;
+}
+/** The merge chain behind a request, along the top of the board. */
+function recipeCard(x: number, top: number, w: number): void {
+  const { chain, tier } = app.round!.recipe!;
+  const slot = Math.min(52, (w - 32) / (tier + 2));
+  const width = slot * (tier + 2) + 16;
+  const P = ink(pr().highContrast);
+  ui.place("recipe", { anchor: "top-start", x: x + (w - width) / 2, y: top + 4 }, () => {
+    ui.id("recipe-card").widget(recipeText(chain, tier), {
+      role: "image", size: { width, height: 58 },
+      draw: (q, s) => {
+        const k = s.scale, c = slot * k;
+        draw.roundRect(q.x, q.y, q.width, q.height, 12 * k, P.panel2);
+        draw.strokeRoundRect(q.x, q.y, q.width, q.height, 12 * k, P.accent, 2 * k);
+        drawIcon("⚙️", q.x + 8 * k + c * 0.18, q.y + 16 * k, c * 0.52);
+        for (let i = 0; i <= tier; i++) {
+          const left = q.x + 8 * k + (i + 1) * c;
+          draw.text("›", left - 4 * k, q.y + 18 * k, __l10nDrawOptions({ size: 18 * k, color: P.accent }));
+          drawIcon(itemIcon(chain, i), left + c * 0.14, q.y + 12 * k, c * 0.72);
+          for (let d = 0; d <= i; d++) draw.circle(left + c / 2 + (d - i / 2) * 5 * k, q.y + 50 * k, 1.8 * k, i === tier ? P.accent : P.ink);
+        }
+      },
+    });
+  }, { width });
+}
+function challengeBlurb(id: string, blurb: string): string {
+  const best = save.challenges[`challenge-${id}`];
+  return best ? `${blurb} · ${T("Best: {score}", { score: best.score })} · ${actionsText(best.moves)}` : blurb;
+}
+/** Delivered items flying from their cell to their request. */
+function drawFlights(): void {
+  const r = app.round!;
+  const now = frame().frame;
+  app.flights = app.flights.filter((x) => now - x.at < 24);
+  if (pr().reducedMotion) return;
+  for (const x of app.flights) {
+    if (!x.from) {
+      const box = options.domBoard ? app.cellRects[x.cell] : null;
+      const p = options.domBoard ? null : render.cellScreen(x.cell);
+      x.from = box ? { x: box.x + box.w / 2, y: box.y + box.h / 2, size: box.w } : p;
+      const q = app.requestRects.find((rect) => rect.id === x.request) ?? app.requestRects[0];
+      x.to = q ? { x: q.x + q.w / 2, y: q.y + q.h / 2 } : { x: frame().width / 2, y: 0 };
+    }
+    if (!x.from || !x.to || !r) continue;
+    const t = Math.min(1, (now - x.at) / 22), e = t * t * (3 - 2 * t);
+    const size = x.from.size * (0.7 - 0.35 * e);
+    drawIcon(x.icon, x.from.x + (x.to.x - x.from.x) * e - size / 2, x.from.y + (x.to.y - x.from.y) * e - size / 2 - Math.sin(Math.PI * t) * size, size);
+  }
+}
+/** The wing's shelf: what each restored stage handed over, the newest dropping into place. */
+function wingShelf(index: number, w: number): void {
+  const wing = Math.floor(index / 8);
+  para(`${T(THEMES[wing]!.name)} · ${T("{done} / {total} stages restored", { done: Object.keys(save.journey.completed).length, total: JOURNEY_COUNT })}`, w, "h3-accent", "shelf-title");
+  const slot = Math.min(76, (w - 16) / 4);
+  const P = ink(pr().highContrast);
+  const age = pr().reducedMotion ? 1 : Math.min(1, (frame().frame - app.openedFrame) / 45);
+  ui.id("results-shelf").widget(`${T(THEMES[wing]!.name)}`, {
+    role: "image", size: { width: slot * 4 + 16, height: slot * 2 + 24 },
+    draw: (q, s) => {
+      const k = s.scale, c = slot * k;
+      draw.roundRect(q.x, q.y, q.width, q.height, 12 * k, "#4a3120");
+      for (let i = 0; i < 8; i++) {
+        const stage = wing * 8 + i;
+        const x = q.x + 8 * k + (i % 4) * c, y = q.y + 8 * k + Math.floor(i / 4) * (c + 8 * k);
+        draw.roundRect(x + 3 * k, y, c - 6 * k, c, 8 * k, "#2a1c12");
+        draw.roundRect(x, y + c, c, 5 * k, 2 * k, "#8a6b4a");
+        if (!save.journey.completed[stage]) continue;
+        const top = (journeyLevel(stage) as Level).requests.flatMap((req) => req.needs).reduce((a, b) => (b.tier >= a.tier ? b : a));
+        const fresh = stage === index;
+        const drop = fresh ? (1 - age * age) * c : 0;
+        if (fresh) draw.strokeRoundRect(x + 3 * k, y, c - 6 * k, c, 8 * k, P.accent, 2 * k);
+        drawIcon(itemIcon(top.chain, top.tier), x + c * 0.18, y + c * 0.24 - drop, c * 0.64);
+      }
+    },
+  });
+}
+/** Compact layouts: the open requests stay above the board; one tap delivers. Returns its height. */
+function requestStrip(y: number, w: number, sc: number): number {
+  const r = app.round!;
+  const st = r.session.state;
+  const open = (st.requests as Request[]).filter((q) => !q.done);
+  const placed = ui.place("request-strip", { anchor: "top-start", x: 8, y }, () => ui.column("strip-col", () => {
+    const chips = open.map((req) => {
+      const ready = deliverCell(req) >= 0;
+      const parts = req.needs.map((n, i) => ({ icon: itemIcon(n.chain, n.tier), name: itemName(n.chain, n.tier), count: `${req.progress[i]}/${n.count}` }));
+      const widths = parts.map((p) => 26 + Math.max(textWidth(p.name, "small"), textWidth(p.count, "small")) + 10);
+      const cw = Math.min(w, widths.reduce((a, b) => a + b, 8));
+      const names = parts.map((p) => `${p.name} ${p.count}`).join(", ");
+      const label = ready ? T("Deliver {name}", { name: names }) : `${T("Requests")}: ${names}`;
+      return {
+        w: cw,
+        build: () => {
+          const q = ui.column(`strip-box-${req.id}`, () => {
+          const res = ui.id(`strip-${req.id}`).widget(label, {
+            role: "button", size: { width: cw, height: 50 }, style: ready || app.dragOver === req.id ? "request-hot" : "request-card",
+            draw: (q, s) => {
+              const k = s.scale, P = ink(pr().highContrast);
+              let x = q.x + 6 * k;
+              parts.forEach((p, i) => {
+                drawIcon(p.icon, x, q.y + 13 * k, 22 * k);
+                draw.text(p.name, x + 26 * k, q.y + 8 * k, __l10nDrawOptions({ size: 13 * k, color: P.ink }));
+                draw.text(ready ? "✓" : p.count, x + 26 * k, q.y + 26 * k, __l10nDrawOptions({ size: 13 * k, color: ready ? P.ok : P.accent }));
+                x += widths[i]! * k;
+              });
+            },
+          });
+          if (res.activated) { deliverTo(req); ui.setFocus(null); }
+          }, { width: cw });
+          app.requestRects.push({ id: req.id, x: q.x, y: q.y, w: q.width, h: q.height });
+        },
+      };
+    });
+    wrapRow("strip-row", chips, w, 6);
+    if (st.moveLimit !== null || st.parActions) {
+      const used = st.moveLimit !== null ? T("{n} actions of {max}", { n: st.movesUsed, max: st.moveLimit }) : actionsText(st.movesUsed);
+      para(st.parActions ? `${used} · ${starTarget(st.parActions)}` : used, w, "small", "strip-actions");
+    }
+  }, { spacing: 4, width: w }), { width: w });
+  const h = placed.height / sc;
+  return Number.isFinite(h) ? h : 0;
 }
 /** The lesson's step and, on its closing step, Finish lesson. */
 function lessonPanel(w: number): void {
@@ -448,7 +791,8 @@ function statusRail(w: number, actions: boolean): void {
     ui.column(id, () => { ui.style(__l10nStyle("big-num")).id(`${id}-num`).label(big); for (const s of subs) para(s, w - 26, "tiny"); }, { style: "panel-box", width: w, spacing: 1 });
   };
   box("score-panel", String(totalScore(st)), [T("score"), T("merges {merges} · discoveries {discoveries} · requests {requests}", { merges: st.score.merge, discoveries: st.score.discovery, requests: st.score.request })]);
-  box("moves-panel", st.moveLimit !== null ? `${st.movesUsed}/${st.moveLimit}` : String(st.movesUsed), [st.moveLimit !== null ? T("actions used") : T("actions")]);
+  box("moves-panel", st.moveLimit !== null ? `${st.movesUsed}/${st.moveLimit}` : String(st.movesUsed), [st.moveLimit !== null ? T("actions used") : T("actions"), ...(st.parActions ? [starTarget(st.parActions)] : [])]);
+  if (st.drawerCredits !== undefined) box("drawer-credits", String(st.drawerCredits), [T("Discoveries")]);
   const par = r.level.parSeconds;
   box("timer-panel", fmtTime(r.session.elapsedSeconds()), [par ? T("par {time}", { time: fmtTime(par) }) : T("elapsed")]);
   if (!actions) return;
@@ -513,17 +857,32 @@ function playScreen(L: Layout, top: number): void {
       const b = ui.place("lesson-banner", { anchor: "top-start", x: (L.lw - lw) / 2, y: top + 8 }, () => lessonPanel(lw), { width: lw });
       const bh = b.height / sc;
       y0 = top + 16 + (Number.isFinite(bh) ? bh : 0);
+    } else if (coachLine()) {
+      const width = L.lw - 16;
+      const banner = ui.place("coach", { anchor: "top-start", x: 8, y: top + 8 }, () => ui.column("coach-col", () => para(coachLine()!, width - 24, "body", "coach-text"), { style: "tutorial", width }), { width });
+      y0 = top + 16 + banner.height / sc;
+    } else if (r.level.mergeCount === 3) {
+      const width = L.lw - 16;
+      const banner = ui.place("three-merge-rule", { anchor: "top-start", x: 8, y: top + 8 }, () => para(tripleRule(), width, "body"), { width });
+      y0 = top + 16 + banner.height / sc;
+    } else if (r.session.state.drawerCredits !== undefined) {
+      const width = L.lw - 16;
+      const banner = ui.place("drawer-credits-mobile", { anchor: "top-start", x: 8, y: top + 8 }, () => {
+        para(`${T("Discoveries")} ${r.session.state.drawerCredits}`, width, "body");
+      }, { width });
+      y0 = top + 16 + banner.height / sc;
     }
+    if (r.session.state.requests.length) y0 += requestStrip(y0 + 4, L.lw - 16, sc) + 8;
   }
   const pw = Math.max(40, x1 - x0 || 0), ph = Math.max(40, y1 - y0 || 0);
   const X = (L.ox + x0) * sc, Y = (L.oy + y0) * sc, Wd = pw * sc, Hd = ph * sc;
+  render.setPlayfield(X, Y, Wd, Hd, f.width, f.height);
   if (options.domBoard) {
     render.setActive(false);
     draw.rect(0, 0, f.width, f.height, P.bg);
     board2d(x0, y0, pw, ph);
   } else {
     render.setActive(true);
-    render.setPlayfield(X, Y, Wd, Hd, f.width, f.height);
     // The page around the playfield (the cabinet fills the window behind the UI).
     const band = (x: number, y: number, w: number, h: number): void => { if (w > 0.5 && h > 0.5) draw.rect(x, y, w, h, P.bg); };
     band(0, 0, f.width, Y);
@@ -531,6 +890,10 @@ function playScreen(L: Layout, top: number): void {
     band(0, Y, X, Hd);
     band(X + Wd, Y, f.width - X - Wd, Hd);
     cellTargets();
+    for (const helper of r.session.state.apprentices ?? []) {
+      const p = render.cellScreen(helper.cell);
+      if (p) drawApprentice(helper, p.x, p.y, p.size);
+    }
   }
   // Compact layouts: the rails as drawers over the board (left: requests, right: status).
   if (!L.wide && app.drawer) {
@@ -539,10 +902,20 @@ function playScreen(L: Layout, top: number): void {
     const d = railPlace(`drawer-${app.drawer}`, left ? 0 : L.lw - dw, y0, dw, ph, "drawer", (w) => (app.drawer === "left" ? requestsRail(w, false) : statusRail(w, false)));
     app.drawerRect = { x: d.x, y: d.y, w: d.width, h: d.height };
   }
+  drawFlights();
+  if (r.recipe && frame().frame < r.recipe.until) recipeCard(x0, y0, pw);
   const cd = countdownText();
   // Workaround (engine 1.24.0, web): a glyph taller than about 256 window pixels is left out of the
   // overlay ("not valid"), so the 96 px countdown is capped at 240 window pixels on high-DPI phones.
   if (cd) ui.place("countdown", { anchor: "top-start", x: x0, y: y0 }, () => ui.column("cd-col", () => ui.style(__l10nStyle("countdown"), __l10nStyle({ text: { size: Math.min(96, 240 / sc) } })).id("countdown").label(cd), { width: pw, height: ph, align: "center", justify: "center" }));
+}
+function drawApprentice(helper: Apprentice, x: number, y: number, size: number): void {
+  const radius = size * (helper.rank > 1 ? 0.27 : 0.21);
+  draw.circle(x, y, radius + 1, "#30202a");
+  draw.circle(x, y, radius, helper.rank > 1 ? "#f5bd68" : "#9dd2bf");
+  drawIcon("🧑‍🔧", x - radius, y - radius, radius * 2);
+  const carried = helper.job?.carried;
+  if (carried) drawIcon(itemIcon(carried.chain, carried.tier), x + radius * 0.45, y - radius, radius * 1.4);
 }
 /** Each cell as a named area for screen readers (the browser build's DOM board mirror, visually hidden in 3D). */
 function cellTargets(): void {
@@ -562,7 +935,7 @@ function board2d(x: number, y: number, w: number, h: number): void {
   const st = r.session.state;
   const { cols, rows } = r.level;
   const gap = 6;
-  const cell = Math.max(41.6, Math.min(67.2, (w - 32 - gap * (cols - 1)) / cols, (h - 32 - gap * (rows - 1)) / rows));
+  const cell = Math.max(41.6, Math.min(86, (w - 32 - gap * (cols - 1)) / cols, (h - 32 - gap * (rows - 1)) / rows));
   const targets = mergeTargets();
   const hint = new Set(r.hint?.cells ?? []);
   const P = ink(pr().highContrast);
@@ -572,21 +945,30 @@ function board2d(x: number, y: number, w: number, h: number): void {
         const it = st.cells[i];
         const alt = (i % cols + Math.floor(i / cols)) % 2 === 1;
         const cls = it?.kind === "generator" ? "dm-cell-gen" : it?.kind === "crate" ? "dm-cell-crate" : alt ? "dm-cell-alt" : "dm-cell";
+        const box = ui.column(`cell-box-${i}`, () => {
         const res = ui.id(`cell-${i}`).widget(cellLabel(i), {
           role: "button", size: { width: cell, height: cell }, style: cls,
           draw: (q, s) => {
             const k = s.scale;
             const isz = Math.min(q.width, q.height) * 0.52;
             if (it && (it.kind === "piece" || it.kind === "generator")) {
+              // A Field Kit is a gear with what it makes in the corner.
               drawIcon(it.kind === "generator" ? "⚙️" : itemIcon(it.chain, it.tier), q.x + (q.width - isz) / 2, q.y + (q.height - isz) / 2 - 3 * k, isz);
+              if (it.kind === "generator") {
+                drawIcon(itemIcon(it.chain, 0), q.x + q.width - isz * 0.65 - 3 * k, q.y + 3 * k, isz * 0.65);
+                draw.roundRect(q.x + 8 * k, q.y + q.height - 8 * k, q.width - 16 * k, 4 * k, 2 * k, (CHAINS as Record<string, { color?: string }>)[it.chain]?.color ?? "#e0a458");
+              }
               if (it.kind === "piece" && it.tier > 0) {
                 for (let p = 0; p <= it.tier; p++) draw.circle(q.x + q.width / 2 + (p - it.tier / 2) * 7 * k, q.y + q.height - 6 * k, 2.5 * k, "#ffffffd9");
               }
               if (options.colorBlind) draw.text(it.chain[0]!.toUpperCase(), q.x + 4 * k, q.y + 2 * k, __l10nDrawOptions({ size: 10.4 * k, color: P.accent2, weight: "700" }));
-            } else if (it?.kind === "crate") drawIcon("📦", q.x + (q.width - isz) / 2, q.y + (q.height - isz) / 2, isz);
+            } else if (it?.kind === "crate") drawIcon(it.sealCost ? "🔒" : "📦", q.x + (q.width - isz) / 2, q.y + (q.height - isz) / 2, isz);
             if (it?.webbed) {
               draw.roundRect(q.x, q.y, q.width, q.height, 10 * k, "#e6e6f52e");
-              drawIcon("🕸️", q.x + q.width * 0.15, q.y + q.height * 0.15, q.width * 0.7, { alpha: 0.85 });
+              drawIcon("🕸️", q.x + 2 * k, q.y + 2 * k, q.width * 0.42, { alpha: 0.8 });
+            }
+            for (const helper of st.apprentices ?? []) {
+              if (helper.cell === i) drawApprentice(helper, q.x + q.width * 0.66, q.y + q.height * 0.34, q.width);
             }
             const ring = (color: string): void => draw.strokeRoundRect(q.x - 3 * k, q.y - 3 * k, q.width + 6 * k, q.height + 6 * k, 12 * k, color, 3 * k);
             if (i === r.selected) ring("#fff2b0");
@@ -596,6 +978,8 @@ function board2d(x: number, y: number, w: number, h: number): void {
           },
         });
         if (res.activated) cellTap(i);
+        }, { width: cell });
+        app.cellRects[i] = { x: box.x, y: box.y, w: box.width, h: box.height };
       }
     }, { columns: Array.from({ length: cols }, () => cell), gap });
   }, { width: w, height: h, align: "center", justify: "center" }));
@@ -609,11 +993,12 @@ function resultsScreen(L: Layout, top: number): void {
   const x = app.results;
   if (!x) { goHome(); return; }
   const { res, unlocked, won } = x;
-  page("results", L, top, 704, (w) => {
+  page("results", L, top, 560, (w) => {
     heading("h2", T("Results"), w, "results-h");
     para(resultHeadline(x), w, won ? "headline-won" : "headline-lost", "results-headline");
     const aw = Math.min(w, 384, Math.max(160, (L.lh - top - 380) * 8 / 5));
-    if (L.lh > 360) art("results-art", won ? "assets/cabinet-restored.webp" : "assets/cabinet-locked.webp", aw, aw * 5 / 8, 12);
+    if (won && lastPlayed?.mode === "journey" && lastPlayed.journeyIndex !== null) wingShelf(lastPlayed.journeyIndex, w);
+    else if (L.lh > 360) art("results-art", won ? "assets/cabinet-restored.webp" : "assets/cabinet-locked.webp", aw, aw * 5 / 8, 12);
     const bw = Math.min(w, 384);
     ui.column("results-breakdown", () => {
       for (const [k, v] of Object.entries(res.components)) {
@@ -623,21 +1008,27 @@ function resultsScreen(L: Layout, top: number): void {
       ui.row("res-total", () => { ui.style(__l10nStyle("total")).label(T("Total")); ui.spacer(); ui.style(__l10nStyle("total")).id("results-total").label(String(res.total)); }, { style: "results-total", width: bw, align: "center" });
     }, { spacing: 4, width: bw });
     const parts = [
-      res.moveLimit ? T("{n} actions of {max}", { n: res.movesUsed, max: res.moveLimit }) : T("{n} actions", { n: res.movesUsed }),
-      T("{n} invalid", { n: res.invalidActions }),
+      res.moveLimit ? T("{n} actions of {max}", { n: res.movesUsed, max: res.moveLimit }) : actionsText(res.movesUsed),
+      ...(res.invalidActions ? [T("{n} invalid", { n: res.invalidActions })] : []),
       res.parSeconds ? T("{time} elapsed (par {par})", { time: fmtTime(res.elapsedSeconds), par: fmtTime(res.parSeconds) }) : T("{time} elapsed", { time: fmtTime(res.elapsedSeconds) }),
       T("seed {seed}", { seed: res.seed.toString(16) }),
     ];
     para(parts.join(" · "), w, "dim", "results-line");
+    if (won && res.parActions) para(res.movesUsed <= res.parActions ? starTarget(res.parActions) : `${starsFor(res.movesUsed, res.parActions)} · ${starTarget(res.parActions)}`, w, "achievement", "results-stars");
+    const cards = lastPlayed?.session.state.requests ?? [];
+    if (!won && cards.length) para(`${T("Requests")}: ${cards.filter((q) => q.done).length}/${cards.length}`, w, "body", "results-requests");
+    if (won && x.previousBest !== null) para(`${res.total > x.previousBest ? "🏅 " : ""}${T("Best: {score}", { score: Math.max(res.total, x.previousBest) })}`, w, "body", "results-best");
     for (const a of unlocked) {
       const text = T("Achievement unlocked: {name} — {desc}", { name: T(a.name), desc: T(a.desc) });
       ui.row(`ach-${a.id}`, () => { icon("🏅", 20); para(text, w - 28, "achievement"); }, { spacing: 8, align: "center", width: w });
     }
     const lb = leaderboardLine();
     if (lb) para(lb, w, "dim", "results-lb");
-  }, false, (w) => {
-    const btns: Btn[] = [{ id: "btn-retry", text: T("Retry"), style: ["primary"], act: retry }];
-    if (hasNext()) btns.push({ id: "btn-next", text: T("Next stage"), style: ["primary"], act: nextStage });
+  }, true, (w) => {
+    const btns: Btn[] = [{ id: "btn-retry", text: T("Retry"), style: [hasNext() ? "ghost" : "primary"], act: retry }];
+    if (hasNext()) btns.unshift({ id: "btn-next", text: T("Next stage"), style: ["primary"], act: nextStage });
+    if (showGalleryAfterResult()) btns.push({ id: "btn-results-gallery", text: T("Furnishings"), style: ["ghost"], act: () => openModal("gallery") });
+    if (showHiddenPanelAfterResult()) btns.push({ id: "btn-results-hidden", text: T("Hidden panel"), style: ["ghost"], act: openHiddenPanel });
     btns.push({ id: "btn-results-home", text: T("Home"), style: ["ghost"], act: resultsHome });
     flow("results-actions", btns, w);
   });
@@ -685,6 +1076,7 @@ function dialogs(L: Layout): void {
     case "codex": dialogFrame("codex", N("Discovery Codex"), L, 544, codexBody, (w) => closeRow(w), closeModal); return;
     case "help": dialogFrame("help", N("How to play"), L, 544, helpBody, (w) => closeRow(w), closeModal); return;
     case "profile": dialogFrame("profile", N("Curator Profile"), L, 544, profileBody, (w) => closeRow(w), closeModal); return;
+    case "gallery": dialogFrame("gallery", N("Furnishings"), L, 544, galleryBody, (w) => closeRow(w), closeModal); return;
     case "settings": dialogFrame("settings", N("Settings"), L, 544, settingsBody, (w) => closeRow(w, N("Done")), closeModal); return;
     case "erase":
       dialogFrame("erase", N("Erase all local progress?"), L, 480,
@@ -699,7 +1091,16 @@ function dialogs(L: Layout): void {
 }
 function codexBody(w: number): void {
   para(T("Every item tier you have ever created, across all sessions."), w, "dim");
-  for (const id of CHAIN_IDS) {
+  if (canOpenHidden(0)) {
+    heading("h3", T("Hidden statues"), w);
+    for (const { statue } of HIDDEN_BOARDS) {
+      para(save.statues[statue.id] ? T(statue.name) : T("Undiscovered statue"), w, "body", `statue-${statue.id}`);
+    }
+  }
+  const openedCatalog = CATALOG_WINGS.some((wing) => wing.families.some(([id]) => id && save.codex[id] !== undefined));
+  const catalogFamilies = openedCatalog ? CATALOG_WINGS[app.catalogWing]!.families.map(([id]) => id!).filter((id) => save.codex[id] !== undefined) : [];
+  if (openedCatalog) catalogTabs(w);
+  for (const id of [...CHAIN_IDS, ...FORTNIGHT_CHAIN_IDS.filter((chain) => save.codex[chain] !== undefined), ...catalogFamilies]) {
     const chain = (CHAINS as Record<string, { tiers: { name: string; icon: string }[] }>)[id]!;
     const maxTier = save.codex[id] ?? -1;
     ui.column(`codex-${id}`, () => {
@@ -707,7 +1108,7 @@ function codexBody(w: number): void {
       const items = chain.tiers.map((t, i) => ({
         w: 51,
         build: () => {
-          const name = T(t.name);
+          const name = itemName(id, i);
           ui.id(`codex-${id}-${i}`).widget(i <= maxTier ? name : T("{name}, undiscovered", { name }), {
             role: "image", size: { width: 51, height: 51 }, style: "codex-tier",
             draw: (q) => drawIcon(i <= maxTier ? t.icon : "❔", q.x + q.width * 0.2, q.y + q.height * 0.2, q.width * 0.6, i <= maxTier ? {} : { alpha: 0.35, grey: true }),
@@ -726,7 +1127,7 @@ function helpBody(w: number): void {
   const cards: [string, string][] = [
     [T("Tap a Field Kit"), T("Generators (⚙️) produce new items onto free cells. Every tap counts as one action.")],
     [T("Merge identical pieces"), T("Drag one piece onto an identical piece (same kind, same tier) — or select one, then activate the other — to discover the next tier.")],
-    [T("Deliver requests"), T("Select a piece a request needs, then press its Deliver button — or drag the piece onto the request card. Complete every request to finish.")],
+    [T("Deliver requests"), T("Tap a lit request to hand over a matching item, or drag the item onto it. Complete every request to finish.")],
     [T("Cobwebs"), T("Webbed pieces cannot move or be delivered. Merge a matching piece onto one to clear the web.")],
     [T("Crates"), T("Crates block cells permanently. Work around them.")],
     [T("Keyboard"), T("{move} move between cells · Enter/Space select & confirm · {cancel} cancel or pause · {undo} undo (practice) · {hint} hint · {camera} reset camera.", {
@@ -749,7 +1150,63 @@ function profileBody(w: number): void {
       ui.row(`pa-${a.id}`, () => { icon(got ? "🏅" : "⬜", 20); para(`${T(a.name)} — ${T(a.desc)}`, inner - 28); }, { spacing: 8, align: "center", width: inner });
     }
   });
+  group("profile-side", T("Side requests"), w, (inner) => sideRequestList(inner, false));
 }
+
+let floorHeld = false;
+function galleryBody(w: number): void {
+  const exhibits = restoredExhibits();
+  const picked = exhibits.find((item) => item.id === app.pickedExhibit);
+  para(T("Pick an exhibit, then place it anywhere on the floor."), w, "dim");
+  flow("gallery-exhibits", exhibits.map((item) => ({
+    id: `gallery-pick-${item.id}`,
+    text: itemName(item.chain, item.tier),
+    style: [picked?.id === item.id ? "primary" : "ghost"],
+    act: () => { app.pickedExhibit = item.id; },
+  })), w);
+  const floor = ui.id("gallery-floor").widget(T("Gallery floor"), {
+    role: "region", arrows: true, disabled: !picked,
+    size: { width: w, height: Math.min(250, w * 0.57) },
+    draw: (rect, state) => {
+      const P = ink(state.highContrast);
+      const inset = 23 * state.scale;
+      const width = rect.width - 2 * inset, height = rect.height - 2 * inset;
+      draw.box(rect.x, rect.y, rect.width, rect.height, {
+        background: P.panel2, radius: 10 * state.scale, border: { width: 2 * state.scale, color: P.line },
+      });
+      for (let i = 1; i < 5; i++) {
+        draw.rect(rect.x + i * rect.width / 5, rect.y + 2, state.scale, rect.height - 4, P.line);
+      }
+      const byDepth = [...exhibits].sort((a, b) => a.y - b.y);
+      for (const item of byDepth) {
+        const x = rect.x + inset + item.x * width / 100;
+        const y = rect.y + inset + item.y * height / 100;
+        const r = (item.upgraded ? 20 : 17) * state.scale;
+        draw.circle(x, y, r + 2 * state.scale, item.id === picked?.id ? state.colors.accent : P.line);
+        draw.circle(x, y, r, P.panel2);
+        drawIcon(itemIcon(item.chain, item.tier), x - r * 0.72, y - r * 0.72, r * 1.44);
+      }
+    },
+  });
+  const pressed = !!(floor.pointer && (floor.pointer.buttons & 1));
+  if (picked && pressed && !floorHeld && floor.pointer?.inside) {
+    const inset = 23 * pr().scale;
+    moveExhibit(picked.id, (floor.pointer.x - inset) * 100 / (floor.width - 2 * inset),
+      (floor.pointer.y - inset) * 100 / (floor.height - 2 * inset));
+  }
+  floorHeld = pressed;
+  if (!picked) return;
+  const keys = floor.keys ?? [];
+  const left = keys.includes("ArrowLeft") || keys.includes("DpadLeft");
+  const right = keys.includes("ArrowRight") || keys.includes("DpadRight");
+  const up = keys.includes("ArrowUp") || keys.includes("DpadUp");
+  const down = keys.includes("ArrowDown") || keys.includes("DpadDown");
+  if (left || right || up || down) {
+    moveExhibit(picked.id, picked.x + 5 * (Number(right) - Number(left)), picked.y + 5 * (Number(down) - Number(up)));
+  }
+  para(T("{name} at {x}% × {y}%", { name: itemName(picked.chain, picked.tier), x: picked.x, y: picked.y }), w, "dim");
+}
+
 function toggle(key: "leftHanded" | "domBoard" | "colorBlind" | "haptics" | "hintsEnabled", label: string): void {
   const cur = options[key];
   const next = ui.id(`set-${key}`).checkbox(T(label), cur);
@@ -758,7 +1215,10 @@ function toggle(key: "leftHanded" | "domBoard" | "colorBlind" | "haptics" | "hin
 function settingsBody(w: number): void {
   group("set-runtime", T("Audio"), w, (inner) => {
     para(T("Volumes, mute, graphics quality, language, reduced motion, high contrast and text size are in the StarHermit Options."), inner, "dim");
-    flow("set-runtime-btns", [{ id: "btn-options", text: T("Open Options"), style: ["ghost"], act: () => __l10nOptions() }], inner);
+    flow("set-runtime-btns", [
+      { id: "btn-options", text: T("Open Options"), style: ["ghost"], act: () => openMenu() },
+      { id: "btn-language", text: strings.t("localization.language"), style: ["ghost"], act: __l10nOptions },
+    ], inner);
   });
   group("set-controls", T("Controls"), w, (inner) => {
     toggle("leftHanded", N("Left-handed layout"));

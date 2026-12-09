@@ -3,6 +3,7 @@
 // tutorials, and an offline validator. Pure data + pure functions (node-safe).
 
 import { createRng, rngInt, rngPick, rngNext, hashString } from './engine/rng.js';
+import { CATALOG_BOARD_KEYS, CATALOG_CHAINS, CATALOG_COUNT, CATALOG_STAGES_PER_WING, CATALOG_WINGS } from './catalog.js';
 
 export const CONTENT_VERSION = 1;
 
@@ -55,9 +56,28 @@ export const CHAINS = {
       { name: 'Star Seed', icon: '🌟' },
     ],
   },
+  coast: {
+    name: 'Coastal Finds', color: '#46acaa',
+    tiers: [
+      { name: 'Shell', icon: '🐚' },
+      { name: 'Pearl', icon: '⚪' },
+      { name: 'Coral', icon: '🪸' },
+    ],
+  },
+  sky: {
+    name: 'Night Sky', color: '#7976d4',
+    tiers: [
+      { name: 'Moon', icon: '🌙' },
+      { name: 'Star', icon: '⭐' },
+      { name: 'Comet', icon: '☄️' },
+    ],
+  },
+  ...CATALOG_CHAINS,
 };
 
-export const CHAIN_IDS = Object.keys(CHAINS);
+// Keep the normal pools (and their existing seeds) independent of event chains.
+export const CHAIN_IDS = ['tools', 'relics', 'flora', 'curios'];
+export const FORTNIGHT_CHAIN_IDS = ['coast', 'sky'];
 
 export function chainTierCount(chainId) {
   return CHAINS[chainId].tiers.length;
@@ -116,12 +136,12 @@ export const THEMES = [
 // Level construction
 // ---------------------------------------------------------------------------
 
-// Minimal actions to satisfy a request set: producing one tier-t piece takes
-// 2^t taps + (2^t - 1) merges, plus 1 delivery.
-export function minActionsForNeeds(needs) {
+// A tier-t piece needs mergeCount^t base pieces, each produced by a tap.
+export function minActionsForNeeds(needs, mergeCount = 2) {
   let total = 0;
   for (const n of needs) {
-    const produce = Math.pow(2, n.tier + 1) - 1;
+    const taps = Math.pow(mergeCount, n.tier);
+    const produce = taps + (taps - 1) / (mergeCount - 1);
     total += n.count * (produce + 1);
   }
   return total;
@@ -158,9 +178,13 @@ export function buildLevel(def) {
     generators: def.generators,
     pieces: def.pieces || [],
     crates: def.crates || [],
+    ...(def.drawers?.length ? { drawers: def.drawers } : {}),
+    ...(def.apprenticeDocks?.length ? { apprenticeDocks: def.apprenticeDocks } : {}),
+    ...(def.mergeCount === 3 ? { mergeCount: /** @type {3} */ (3) } : {}),
     requests: def.requests,
     moveLimit: def.moveLimit ?? null,
     parSeconds: def.parSeconds ?? null,
+    ...(def.ranked && def.parActions ? { parActions: def.parActions } : {}),
     theme: def.theme || 'atelier',
     mechanics: def.mechanics || [],
     tutorial: def.tutorial || null,
@@ -205,9 +229,9 @@ function derive(level) {
   }
 
   // Requests.
-  const requests = [];
+  const requests = (level.fixedRequests || []).map((needs, r) => ({ id: level.id + ':r' + r, needs }));
   const minTier = level.reqTierMin, maxTierReq = level.reqTierMax;
-  for (let r = 0; r < level.reqCount; r++) {
+  for (let r = 0; r < (level.reqCount || 0); r++) {
     const needs = [];
     const nNeeds = level.reqSize || 1;
     for (let k = 0; k < nNeeds; k++) {
@@ -216,7 +240,24 @@ function derive(level) {
       const count = rngInt(rng, 1, level.reqCountMax || 1);
       needs.push({ chain, tier, count });
     }
-    requests.push({ id: level.id + ':r' + r, needs });
+    // Early stages always end on their hardest item, so each one climbs.
+    if (level.climb && r === level.reqCount - 1) needs[0].tier = maxTierReq;
+    // Early stages ask for something new on each card where they can.
+    if (level.climb && r < level.reqCount - 1 && nNeeds === 1) {
+      const asked = (chain, tier) => requests.some((q) => q.needs.some((n) => n.chain === chain && n.tier === tier));
+      if (asked(needs[0].chain, needs[0].tier)) {
+        const options = level.chainIds.flatMap((chain) => Array.from({ length: maxTierReq - minTier + 1 }, (_, i) => ({ chain, tier: minTier + i })));
+        const fresh = options.find((o) => !asked(o.chain, o.tier) && !(o.tier === maxTierReq && o.chain === needs[0].chain));
+        if (fresh) Object.assign(needs[0], fresh);
+      }
+    }
+    // The same item asked twice in one card is one need with a larger count.
+    const merged = [];
+    for (const need of needs) {
+      const same = merged.find((n) => n.chain === need.chain && n.tier === need.tier);
+      if (same) same.count += need.count; else merged.push(need);
+    }
+    requests.push({ id: level.id + ':r' + r, needs: merged });
   }
 
   const allNeeds = requests.flatMap((r) => r.needs);
@@ -230,7 +271,7 @@ function derive(level) {
     id: level.id, name: level.name, mode: level.mode, seed: level.seed,
     cols, rows, chains, generators, pieces, crates, requests,
     moveLimit, parSeconds, theme: level.theme, mechanics: level.mechanics,
-    ranked: level.ranked,
+    ranked: level.ranked, parActions: minActions,
   });
 }
 
@@ -256,7 +297,8 @@ export function journeyLevel(index) {
 
   const g = Math.floor(index / 10); // 0..3 broad band
   const size = index < 8 ? 5 : index < 24 ? 6 : 7;
-  const chainCount = Math.min(1 + Math.floor((index + 2) / 8), 3);
+  // Stages 1–2 teach one chain; from stage 3 there is always a choice of two.
+  const chainCount = index < 2 ? 1 : Math.min(Math.max(2, 1 + Math.floor((index + 2) / 8)), 3);
   // Theme-flavored chain ordering so each wing feels distinct.
   const poolByTheme = [
     ['tools', 'relics', 'curios'],
@@ -269,7 +311,7 @@ export function journeyLevel(index) {
 
   const reqTierMin = Math.min(1 + Math.floor(index / 14), 2);
   const reqTierMax = Math.min(2 + Math.floor(index / 8) + (mastery ? 1 : 0), 5);
-  const reqCount = 2 + Math.min(Math.floor(index / 10), 2) + (mastery ? 1 : 0);
+  const reqCount = 2 + (index >= 3 && index < 10 ? 1 : 0) + Math.min(Math.floor(index / 10), 2) + (mastery ? 1 : 0);
 
   return derive({
     id: 'journey-' + (index + 1),
@@ -281,6 +323,7 @@ export function journeyLevel(index) {
     crates: index < 10 ? Math.floor(index / 5) : Math.min(2 + Math.floor(index / 8), 6),
     webPairs: index < 6 ? 0 : Math.min(1 + Math.floor((index - 6) / 7), 4),
     reqCount,
+    climb: index >= 2 && index < 12,
     reqSize: index >= 20 ? 2 : 1,
     reqCountMax: index >= 12 ? (index >= 28 ? 2 : 1) : 1,
     reqTierMin,
@@ -298,6 +341,46 @@ export function journeyLevel(index) {
 }
 
 export const JOURNEY_COUNT = 40;
+
+export function catalogBoardDetails(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= CATALOG_COUNT) throw new RangeError('catalog index out of range');
+  const wing = CATALOG_WINGS[Math.floor(index / CATALOG_STAGES_PER_WING)];
+  const slot = index % CATALOG_STAGES_PER_WING;
+  return { wing, familyIndex: Math.floor(slot / 3), phase: slot % 3 };
+}
+
+export function catalogLevel(index) {
+  const { wing, familyIndex, phase } = catalogBoardDetails(index);
+  const [chain, name] = wing.families[familyIndex];
+  const [partner] = wing.families[(familyIndex + phase) % wing.families.length];
+  const level = {
+    id: 'catalog-' + (index + 1), name: CATALOG_BOARD_KEYS[phase].replace('{name}', name),
+    mode: 'catalog', theme: wing.theme, seed: hashString('catalog:' + index), ranked: false,
+  };
+  if (phase === 0) {
+    const rng = createRng(level.seed);
+    const layout = emptyLayout(5, 5);
+    const generator = place(layout, 10);
+    const start = index === 0
+      ? [place(layout, 2), place(layout, 8)]
+      : Array.from({ length: 2 }, () => place(layout, findFreeCell(layout, rng)));
+    const crates = Array.from({ length: familyIndex % 3 }, () => place(layout, findFreeCell(layout, rng)));
+    return buildLevel({
+      ...level, cols: 5, rows: 5, chains: { [chain]: chainTierCount(chain) },
+      generators: [{ cell: generator, chain }], pieces: start.map((cell) => ({ cell, chain, tier: 0 })), crates,
+      requests: [{ id: level.id + ':r0', needs: [{ chain, tier: 1 + (familyIndex >= 3 ? 1 : 0), count: 1 }] }],
+      mechanics: ['merge', 'generator', ...(crates.length ? ['crates'] : [])],
+    });
+  }
+  const tier = phase === 1 ? 2 + familyIndex % 2 : 4 + familyIndex % 2;
+  const secondary = { chain: partner, tier: phase === 1 ? 1 : 2 + familyIndex % 2, count: phase };
+  return derive({
+    ...level, cols: phase === 1 ? 6 : 7, rows: phase === 1 ? 6 : 7,
+    chainIds: [chain, partner], crates: phase + familyIndex % 3, webPairs: phase,
+    fixedRequests: [[{ chain, tier, count: 1 }], [secondary]],
+    mechanics: ['merge', 'generator', 'crates', 'webbed'],
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Daily: one shared seed + ruleset per UTC day
@@ -338,6 +421,58 @@ export function dailyLevel(dateStr) {
     mechanics: ['merge', 'generator', 'crates', 'webbed'],
     ranked: true,
   });
+}
+
+const FORTNIGHT_ORIGIN = Date.UTC(2026, 0, 1);
+const FORTNIGHT_MS = 14 * 24 * 60 * 60 * 1000;
+
+export function fortnightWindow(dateStr) {
+  const date = Date.parse(dateStr + 'T00:00:00Z');
+  if (!Number.isFinite(date) || new Date(date).toISOString().slice(0, 10) !== dateStr) {
+    throw new RangeError('invalid UTC date ' + dateStr);
+  }
+  const period = Math.floor((date - FORTNIGHT_ORIGIN) / FORTNIGHT_MS);
+  const start = FORTNIGHT_ORIGIN + period * FORTNIGHT_MS;
+  const chain = FORTNIGHT_CHAIN_IDS[(period % FORTNIGHT_CHAIN_IDS.length + FORTNIGHT_CHAIN_IDS.length) % FORTNIGHT_CHAIN_IDS.length];
+  return { from: new Date(start).toISOString().slice(0, 10),
+    next: new Date(start + FORTNIGHT_MS).toISOString().slice(0, 10), chain };
+}
+
+export function fortnightLevel(dateStr) {
+  const { from, chain } = fortnightWindow(dateStr);
+  return buildLevel({
+    id: 'fortnight-' + from, name: 'Fortnight Cabinet', mode: 'fortnight', seed: hashString('fortnight:' + from),
+    cols: 5, rows: 5, chains: { [chain]: chainTierCount(chain) },
+    generators: [{ cell: 0, chain }],
+    pieces: [5, 6].map((cell) => ({ cell, chain, tier: 0 })),
+    crates: chain === 'coast' ? [4, 15, 19] : [3, 9, 17, 20],
+    requests: [
+      { id: 'r1', needs: [{ chain, tier: 1, count: 1 }] },
+      { id: 'r2', needs: [{ chain, tier: 2, count: 1 }] },
+    ],
+    parSeconds: 90, theme: chain === 'coast' ? 'tidepool' : 'observatory',
+    mechanics: ['merge', 'generator', 'crates'], ranked: false,
+  });
+}
+
+export function sideOffers(dateStr) {
+  /** @type {Array<[string, number]>} */
+  const visitors = [['tools', 4], ['relics', 5], ['flora', 5]];
+  const [chain, tier] = visitors[hashString('visitor:' + dateStr) % visitors.length];
+  return [
+    { id: 'visitor-' + dateStr, chain, tier, visitor: true },
+    { id: 'side-tools', chain: 'tools', tier: 3, visitor: false },
+    { id: 'side-relics', chain: 'relics', tier: 4, visitor: false },
+  ];
+}
+
+export function sideOffersForLevel(level, dateStr) {
+  if (level.ranked || level.tutorial) return [];
+  const room = level.cols * level.rows - level.generators.length - (level.crates?.length ?? 0);
+  const extraRoomsPerTier = level.mergeCount === 3 ? 2 : 1;
+  return sideOffers(dateStr).filter(({ chain, tier }) => level.chains[chain] > tier &&
+    room >= 1 + extraRoomsPerTier * tier &&
+    !level.requests.some(({ needs }) => needs.some((need) => need.chain === chain && need.tier === tier)));
 }
 
 // ---------------------------------------------------------------------------
@@ -387,11 +522,96 @@ export const CHALLENGES = [
     id: 'crowded-shelves', name: 'Crowded Shelves', blurb: 'Crates and cobwebs choke a small cabinet.',
     variant: { dense: true }, seed: hashString('challenge:crowded'),
   },
+  { id: 'three-brushes', name: '3× · I', blurb: 'merge identical pieces', triple: 1, seed: 30801 },
+  { id: 'three-picks', name: '3× · II', blurb: 'merge identical pieces', triple: 2, seed: 30802 },
+  { id: 'sealed-drawers', name: 'Sealed Drawers', blurb: 'Discover new items. Spend discoveries to open drawers.', sealed: true, seed: 30803 },
+  { id: 'apprentice-cabinet', name: 'Apprentice Cabinet', blurb: 'Send apprentices to deliver curiosities. Merge two to reach farther.', apprentice: true, seed: 30804 },
 ];
+
+export const HIDDEN_BOARDS = [
+  {
+    id: 'false-bottom', name: 'The False Bottom', theme: 'atelier', parSeconds: 65,
+    statue: { id: 'brass-hare', name: 'Brass Hare', cell: 6 },
+    generators: [{ cell: 0, chain: 'tools' }], crates: [3, 12],
+    pieces: [{ cell: 5, chain: 'tools', tier: 0 }, { cell: 6, chain: 'tools', tier: 0, webbed: true }],
+    requests: [{ id: 'r1', needs: [{ chain: 'tools', tier: 2, count: 1 }] }],
+  },
+  {
+    id: 'hinged-herbarium', name: 'The Hinged Herbarium', theme: 'conservatory', parSeconds: 95,
+    statue: { id: 'jade-frog', name: 'Jade Frog', cell: 10 },
+    generators: [{ cell: 0, chain: 'flora' }, { cell: 15, chain: 'relics' }], crates: [3, 4, 11],
+    pieces: [{ cell: 5, chain: 'flora', tier: 1 }, { cell: 10, chain: 'flora', tier: 1, webbed: true }],
+    requests: [
+      { id: 'r1', needs: [{ chain: 'flora', tier: 2, count: 1 }] },
+      { id: 'r2', needs: [{ chain: 'relics', tier: 1, count: 1 }] },
+    ],
+  },
+  {
+    id: 'hollow-plinth', name: 'The Hollow Plinth', theme: 'tidepool', parSeconds: 130,
+    statue: { id: 'stone-heron', name: 'Stone Heron', cell: 13 },
+    generators: [{ cell: 0, chain: 'relics' }, { cell: 15, chain: 'curios' }], crates: [2, 4, 7, 11],
+    pieces: [{ cell: 5, chain: 'relics', tier: 1 }, { cell: 13, chain: 'relics', tier: 2, webbed: true }],
+    requests: [
+      { id: 'r1', needs: [{ chain: 'relics', tier: 3, count: 1 }] },
+      { id: 'r2', needs: [{ chain: 'curios', tier: 2, count: 1 }] },
+    ],
+  },
+];
+
+export function hiddenLevel(id) {
+  const board = HIDDEN_BOARDS.find((entry) => entry.id === id);
+  if (!board) throw new RangeError('unknown hidden board ' + id);
+  const chains = Object.fromEntries(board.generators.map(({ chain }) => [chain, chainTierCount(chain)]));
+  return buildLevel({
+    ...board, mode: 'hidden', seed: hashString('hidden:' + id), cols: 4, rows: 4, chains,
+    pieces: board.pieces.map((piece) => piece.cell === board.statue.cell ? { ...piece, statue: board.statue.id } : piece),
+    mechanics: ['merge', 'generator', 'crates', 'webbed'],
+  });
+}
 
 export function challengeLevel(challengeId) {
   const c = CHALLENGES.find((x) => x.id === challengeId);
   if (!c) throw new RangeError('unknown challenge ' + challengeId);
+  if (c.triple) {
+    const tiers = c.triple === 1 ? [0, 0] : [0, 0, 0, 1, 1];
+    return buildLevel({
+      id: 'challenge-' + c.id, name: c.name, mode: 'challenge', seed: c.seed,
+      cols: 4, rows: 4, chains: { tools: chainTierCount('tools') }, mergeCount: 3,
+      generators: [{ cell: 0, chain: 'tools' }],
+      pieces: tiers.map((tier, i) => ({ cell: i + 4, chain: 'tools', tier })),
+      requests: [{ id: 'r1', needs: [{ chain: 'tools', tier: c.triple, count: 1 }] }],
+      parSeconds: c.triple === 1 ? 45 : 75,
+      theme: c.triple === 1 ? 'atelier' : 'observatory',
+      mechanics: ['merge', 'generator'], ranked: false,
+    });
+  }
+  if (c.sealed) {
+    return buildLevel({
+      id: 'challenge-' + c.id, name: c.name, mode: 'challenge', seed: c.seed,
+      cols: 4, rows: 3, chains: { tools: chainTierCount('tools') },
+      generators: [{ cell: 0, chain: 'tools' }],
+      pieces: [4, 5].map((cell) => ({ cell, chain: 'tools', tier: 0 })),
+      drawers: [{ cell: 1, cost: 1 }, { cell: 2, cost: 1 }],
+      crates: [3, 6, 7, 8, 9, 10, 11],
+      requests: [{ id: 'r1', needs: [{ chain: 'tools', tier: 3, count: 1 }] }],
+      parSeconds: 100, theme: 'atelier', mechanics: ['merge', 'generator', 'drawers'], ranked: false,
+    });
+  }
+  if (c.apprentice) {
+    return buildLevel({
+      id: 'challenge-' + c.id, name: c.name, mode: 'challenge', seed: c.seed,
+      cols: 5, rows: 4, chains: { tools: chainTierCount('tools'), relics: chainTierCount('relics') },
+      apprenticeDocks: [0, 5],
+      generators: [{ cell: 10, chain: 'tools' }, { cell: 15, chain: 'relics' }],
+      pieces: [{ cell: 2, chain: 'tools', tier: 1 }, { cell: 19, chain: 'relics', tier: 1 }],
+      crates: [7, 12],
+      requests: [
+        { id: 'r1', needs: [{ chain: 'tools', tier: 1, count: 1 }] },
+        { id: 'r2', needs: [{ chain: 'relics', tier: 1, count: 1 }] },
+      ],
+      mechanics: ['merge', 'generator', 'crates'], ranked: false,
+    });
+  }
   const v = c.variant;
   return derive({
     id: 'challenge-' + c.id,
@@ -527,15 +747,26 @@ export function validateLevel(level) {
     if (!level.chains[g.chain]) errors.push(`generator references unknown chain ${g.chain}`);
   }
   for (const c of level.crates || []) checkCell(c, 'crate');
+  const drawers = level.drawers || [];
+  for (const { cell, cost } of drawers) {
+    checkCell(cell, 'sealed drawer');
+    if (!Number.isInteger(cost) || cost < 1) errors.push(`invalid drawer cost at ${cell}: ${cost}`);
+  }
   for (const p of level.pieces || []) {
     if (checkCell(p.cell, 'piece')) {
+      if (p.statue && !p.webbed) errors.push(`hidden statue must be behind a cobweb at ${p.cell}`);
       const n = level.chains[p.chain];
       if (!n) errors.push(`piece references unknown chain ${p.chain}`);
       else if (p.tier < 0 || p.tier >= n) errors.push(`piece tier ${p.tier} out of range for ${p.chain}`);
     }
   }
-  const free = total - used.size;
+  const free = total - used.size + drawers.length;
   if (free < 2) errors.push('fewer than 2 free cells: soft lock risk');
+  const docks = level.apprenticeDocks || [];
+  if (docks.length && (level.ranked || docks.length !== 2 || new Set(docks).size !== docks.length ||
+    docks.some((cell) => !Number.isInteger(cell) || cell < 0 || cell >= total || used.has(cell)))) {
+    errors.push('apprentices need two distinct open docks in an unranked cabinet');
+  }
 
   // Requests must reference craftable chains/tiers.
   for (const r of level.requests || []) {
@@ -548,7 +779,7 @@ export function validateLevel(level) {
   }
 
   // Bounded duration estimate.
-  const minActions = minActionsForNeeds((level.requests || []).flatMap((r) => r.needs));
+  const minActions = minActionsForNeeds((level.requests || []).flatMap((r) => r.needs), level.mergeCount);
   if (minActions > 2000) errors.push(`unbounded: estimated ${minActions} minimum actions`);
   if (level.moveLimit !== null && level.moveLimit !== undefined) {
     if (level.moveLimit < minActions) {

@@ -27,14 +27,18 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.ts";
 import { clipboard, frame, levelSettings, strings, onFixedUpdate, onPreferencesChange, onQuit, onRender, onResume, onStart, onSuspend, onUpdate, preferences, setFixedRate, setTargetFps } from "starhermit:engine";
 import { onAction, onPointerButton, onPointerMove, onTouch, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
-import { onSessionEnded, requestSignIn } from "starhermit:platform";
+import { launchContext, onSessionEnded, requestSignIn } from "starhermit:platform";
 import { GameSession, clock } from "../src/session.js";
 import { ACHIEVEMENTS, clearSnapshot, guestId, loadSave, loadSnapshot, storeSave, storeSnapshot } from "../src/persist.js";
 import {
-  CHAINS, JOURNEY_COUNT, challengeLevel, dailyLevel, itemLabel, journeyLevel, practiceLevel,
+  CHAINS, HIDDEN_BOARDS, JOURNEY_COUNT, catalogBoardDetails, catalogLevel, challengeLevel, dailyLevel, fortnightLevel, fortnightWindow, hiddenLevel, itemLabel, journeyLevel, practiceLevel,
+  sideOffers, sideOffersForLevel,
+  itemIcon,
 } from "../src/content.js";
-import { canMergeItems, isGenerator, isPiece } from "../src/engine/rules.js";
+import { CATALOG_BOARD_KEYS, CATALOG_CHAINS, CATALOG_COUNT, CATALOG_STAGES_PER_WING, CATALOG_TIER_KEYS } from "../src/catalog.js";
+import { canMergeItems, isGenerator, isPiece, thirdMergeCell } from "../src/engine/rules.js";
 import { hashString } from "../src/engine/rng.js";
+import { galleryItems, placeExhibit } from "../src/gallery.js";
 import * as audio from "./audio.ts";
 import { N, T } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -42,44 +46,60 @@ import { lookFor } from "./quality.ts";
 import * as render from "./render.ts";
 import { drawScreens, toastOffset } from "./screens.ts";
 import { applyContrast, initStyles } from "./style.ts";
+import { closeVisits, enterVisits } from "./visits.ts";
 
 // -- the shapes this client reads ------------------------------------------------------
-export interface Item { id: string; kind: "piece" | "generator" | "crate"; chain: string; tier: number; webbed?: boolean; charges?: number }
+export interface Item { id: string; kind: "piece" | "generator" | "crate"; chain: string; tier: number; webbed?: boolean; charges?: number; sealCost?: number }
 export interface Need { chain: string; tier: number; count: number }
 export interface Request { id: string; needs: Need[]; progress: number[]; done: boolean }
+export interface SideOrder { id: string; chain: string; tier: number; visitor: boolean; done: boolean }
+export interface Apprentice {
+  cell: number; rank: number;
+  job: { origin: number; carried: Item | null } | null;
+}
 export interface State {
+  parActions?: number;
   cells: (Item | null)[]; cols: number; rows: number; requests: Request[]; discovered: Record<string, number>;
   score: { merge: number; discovery: number; request: number; bonus: number; penalty: number };
   movesUsed: number; moveLimit: number | null; status: string; terminalReason: string | null;
+  mergeCount?: 3;
+  drawerCredits?: number;
+  sideOrders?: SideOrder[];
+  apprentices?: Apprentice[];
   stats: { merges: number; spawns: number; delivers: number; moves: number; invalid: number };
 }
 export interface Step { text: string; require: { type: string; also?: string[] } | null }
 export interface Level {
+  parActions?: number;
   id: string; name: string; mode: string; seed: number; cols: number; rows: number; theme: string; moveLimit: number | null;
   parSeconds: number | null; mechanics: string[]; requests: { id: string; needs: Need[] }[]; tutorial: { steps: Step[] } | null; ranked: boolean;
+  mergeCount?: 3;
+  apprenticeDocks?: number[];
+  chains: Record<string, number>;
 }
-interface RulesEvent { type: string; item?: Item; to?: number; cell?: number; unwebbed?: boolean; chain?: string; tier?: number }
+interface RulesEvent { type: string; item?: Item; to?: number; cell?: number; unwebbed?: boolean; chain?: string; tier?: number; statue?: string; request?: string }
 interface Results {
   status: string; terminalReason: string | null; components: Record<string, number>; total: number; movesUsed: number;
-  moveLimit: number | null; invalidActions: number; elapsedSeconds: number; parSeconds: number | null; seed: number;
+  moveLimit: number | null; parActions: number | null; invalidActions: number; elapsedSeconds: number; parSeconds: number | null; seed: number;
 }
 interface Session {
   level: Level; state: State; finished: boolean; log: { id: string; cmd: Record<string, unknown> }[];
   start(): void; pause(): void; resume(): void; elapsedSeconds(): number; canUndo(): boolean; undo(): boolean;
   dispatch(cmd: Record<string, unknown>): { ok: boolean; error?: string; duplicate?: boolean; events: RulesEvent[] };
-  hint(): { kind: string; cell?: number; from?: number; to?: number; chain: string; tier: number } | null;
+  hint(): { kind: string; cell?: number; from?: number; to?: number; third?: number; chain: string; tier: number } | null;
   results(): Results; snapshot(): string;
 }
-export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "shared";
-export type Screen = "title" | "modes" | "journey" | "setup" | "play" | "results";
-export type Modal = "pause" | "codex" | "help" | "profile" | "settings" | "erase";
+export type Mode = "learn" | "journey" | "daily" | "practice" | "challenge" | "shared" | "hidden" | "fortnight" | "catalog";
+export type Screen = "title" | "modes" | "journey" | "hidden" | "setup" | "play" | "results" | "catalog" | "visits";
+export type Modal = "pause" | "codex" | "help" | "profile" | "settings" | "erase" | "gallery";
 export type SetupView =
   | { kind: "level"; level: Level; mode: Mode; journeyIndex: number | null; ranked: boolean; note: string | null }
   | { kind: "learn" } | { kind: "practice" } | { kind: "challenge" } | { kind: "scores" };
 
 export interface Round {
+  recipe?: { chain: string; tier: number; until: number };
   session: Session; level: Level; mode: Mode; journeyIndex: number | null;
-  selected: number; focus: number; lockMs: number; finishMs: number | null; lessonFinished: boolean;
+  selected: number; focus: number; lockMs: number; apprenticeMs: number; finishMs: number | null; lessonFinished: boolean;
   hint: { cells: number[]; ms: number } | null; tutorialStep: number;
 }
 
@@ -95,16 +115,22 @@ export const app = {
   modalOpened: 0,
   setup: null as SetupView | null,
   round: null as Round | null,
-  results: null as { res: Results; unlocked: { id: string; name: string; desc: string }[]; won: boolean } | null,
+  results: null as { res: Results; unlocked: { id: string; name: string; desc: string }[]; won: boolean; previousBest: number | null } | null,
   lb: null as null | "posting" | platform.Posted,
   countdown: null as { i: number; left: number } | null,
   drawer: null as "left" | "right" | null,
   sharedSeed: "",
+  pickedExhibit: null as string | null,
+  catalogWing: 0,
   /** Request cards' rectangles this frame (window pixels), for drags onto them. */
   requestRects: [] as { id: string; x: number; y: number; w: number; h: number }[],
   /** The open drawer's rectangle (presses there are not the board's). */
   drawerRect: null as { x: number; y: number; w: number; h: number } | null,
   dragOver: null as string | null,
+  /** The 2D board's cells on screen, for drags. */
+  cellRects: [] as { x: number; y: number; w: number; h: number }[],
+  /** Delivered items on their way to a request. */
+  flights: [] as { icon: string; cell: number; request: string; at: number; from?: { x: number; y: number; size: number } | null; to?: { x: number; y: number } }[],
 };
 export const options = platform.options;
 export let save = null as unknown as ReturnType<typeof loadSave>;
@@ -115,30 +141,47 @@ export function announce(text: string, assertive = false): void {
   if (text) ui.announce(text.slice(0, 500), { politeness: assertive ? "assertive" : "polite" });
 }
 /** src/ui.js toast(): 2.6 s. */
-const liveToasts: { toast: ReturnType<NonNullable<typeof ui.toast>>; until: number }[] = [];
+const liveToasts: { text: string; toast: ReturnType<NonNullable<typeof ui.toast>>; until: number }[] = [];
 export function toast(text: string, err = false): void {
+  if (liveToasts.some((t) => t.text === text && t.until > now())) return;
   // The stack holds three and queues the rest: the oldest makes way, as before.
   while (liveToasts.length && liveToasts[0]!.until < now()) liveToasts.shift();
   if (liveToasts.length >= 3) liveToasts.shift()!.toast?.dismiss();
   const handle = ui.toast!(text, { duration: 2.6, style: err ? "toast-err" : "toast", dismissible: false, announce: false, position: "bottom", offset: toastOffset() });
-  liveToasts.push({ toast: handle, until: now() + 2.6 });
+  liveToasts.push({ text, toast: handle, until: now() + 2.6 });
 }
 export function persist(): void { storeSave(save); }
-export const itemName = (chain: string, tier: number): string => T(itemLabel(chain, tier));
+export const itemName = (chain: string, tier: number): string => {
+  const template = CATALOG_TIER_KEYS[tier];
+  return template && Object.hasOwn(CATALOG_CHAINS, chain) ? T(template, { name: chainName(chain) }) : T(itemLabel(chain, tier));
+};
 export const chainName = (chain: string): string => T((CHAINS as Record<string, { name: string }>)[chain]?.name ?? N("Unknown"));
-export function guestName(): string { return guestId().replace("guest-", T("Guest ·")); }
+export const actionsText = (n: number): string => (n === 1 ? T("1 action") : T("{n} actions", { n }));
+export function guestName(): string { return T("Guest ·") + guestId().slice(-4); }
 export function displayName(): string { return platform.signedIn() ? platform.displayName() : guestName(); }
 export const PRACTICE_LABELS: Record<string, string> = { easy: N("Easy"), medium: N("Medium"), hard: N("Hard") };
 /** Display name of a level: content keeps the US-English names, translated at display time. */
 export function levelName(level: Level): string {
+  if (level.mode === "catalog") {
+    const { wing, familyIndex, phase } = catalogBoardDetails(+level.id.slice(8) - 1);
+    return T(CATALOG_BOARD_KEYS[phase]!, { name: T(wing.families[familyIndex]![1]!) });
+  }
   if (level.mode === "daily") return T("Daily Cabinet — {date}", { date: String(level.id).replace(/^daily-/, "") });
   if (level.mode === "practice") {
     const d = String(level.id).split("-")[1] || "medium";
     return T("Practice ({difficulty})", { difficulty: T(PRACTICE_LABELS[d] || d) });
   }
-  return T(level.name);
+  return level.mergeCount === 3 ? level.name : T(level.name);
 }
-export function restorationFraction(): number { return Object.keys(save.journey.completed).length / JOURNEY_COUNT; }
+function stagesRestored(): number { return Object.keys(save.journey.completed).length; }
+export function restoredExhibits() { return galleryItems(stagesRestored(), save.gallery); }
+export function moveExhibit(id: string, x: number, y: number): void {
+  const next = placeExhibit(save.gallery, stagesRestored(), id, x, y, Date.now());
+  if (!next) return;
+  save.gallery = next;
+  persist();
+  audio.cue("tap");
+}
 export function fmtTime(sec: number): string {
   const m = Math.floor(sec / 60), s = sec % 60;
   return `${m}:${String(s).padStart(2, "0")}`;
@@ -147,6 +190,7 @@ export function haptic(ms: number): void { if (options.haptics) { try { vibrate(
 
 // ------------------------------------------------------------------ navigation
 export function show(screen: Screen, focus: string | null = null): void {
+  if (app.screen === "visits" && screen !== "visits") closeVisits();
   app.screen = screen;
   app.openedFrame = frame().frame;
   app.focusNext = focus;
@@ -155,8 +199,10 @@ export function show(screen: Screen, focus: string | null = null): void {
   render.setActive(screen === "play" && !!app.round);
 }
 export function goHome(): void { show("title", "btn-play"); }
+export function openVisits(sessionId?: string): void { show("visits", "visit-create"); enterVisits(sessionId); }
 /** Opens a dialog over the current one (Settings and Help over the pause menu, the erase check over Settings). */
 export function openModal(m: Modal): void {
+  if (m === "gallery") app.pickedExhibit = null;
   modalStack.push(m);
   app.modal = m;
   app.modalOpened = frame().frame;
@@ -176,8 +222,11 @@ export function openSetup(view: SetupView): void { app.setup = view; show("setup
 
 // ------------------------------------------------------------------ mode setup (src/main.js)
 export function openModeSetup(mode: string): void {
-  if (mode === "journey") { show("journey", "stage-1"); return; }
+  if (mode === "journey") { show("journey", `stage-${nextStageIndex() + 1}`); return; }
+  if (mode === "catalog") { show("catalog"); return; }
+  if (mode === "visits") { openVisits(); return; }
   if (mode === "daily") { openDailySetup(); return; }
+  if (mode === "fortnight") { openFortnightSetup(); return; }
   if (mode === "scores") { openSetup({ kind: "scores" }); return; }
   if (mode === "learn") openSetup({ kind: "learn" });
   if (mode === "practice") openSetup({ kind: "practice" });
@@ -193,11 +242,54 @@ export function openDailySetup(): void {
       : T("Today’s cabinet is unclaimed. Your first completion counts for the daily board."),
   });
 }
+export function openFortnightSetup(): void {
+  const date = platform.todayUTC();
+  const { chain, from, next } = fortnightWindow(date);
+  const best = save.fortnights[from];
+  const note = `${chainName(chain)} · ${T("Next rotation {date} UTC", { date: next })}`;
+  openSetup({ kind: "level", level: fortnightLevel(date) as Level, mode: "fortnight", journeyIndex: null, ranked: false,
+    note: best === undefined ? note : note + T(", completed, best {score}", { score: best }) });
+}
+/** The first Journey stage not yet restored (the last one when all are). */
+export function nextStageIndex(): number {
+  for (let i = 0; i < JOURNEY_COUNT; i++) if (!save.journey.completed[i]) return i;
+  return JOURNEY_COUNT - 1;
+}
 export function openStage(idx: number): void {
   openSetup({ kind: "level", level: journeyLevel(idx) as Level, mode: "journey", journeyIndex: idx, ranked: true, note: null });
 }
+export function catalogStageOpen(index: number): boolean {
+  return index >= 0 && index < CATALOG_COUNT &&
+    (index % CATALOG_STAGES_PER_WING === 0 || !!save.catalog[index - 1] || !!save.catalog[index]);
+}
+export function openCatalogStage(index: number): void {
+  if (!catalogStageOpen(index)) return;
+  openSetup({ kind: "level", level: catalogLevel(index) as Level, mode: "catalog", journeyIndex: index, ranked: false, note: null });
+}
 export function openChallenge(id: string): void {
-  openSetup({ kind: "level", level: challengeLevel(id) as Level, mode: "challenge", journeyIndex: null, ranked: true, note: null });
+  const level = challengeLevel(id) as Level;
+  openSetup({ kind: "level", level, mode: "challenge", journeyIndex: null, ranked: level.ranked, note: null });
+}
+export function canOpenHidden(index: number): boolean {
+  return index === 0 ? !!save.journey.completed[0] : !!save.hiddenBoards[HIDDEN_BOARDS[index - 1]!.id];
+}
+export function openHiddenPanel(): void {
+  if (!canOpenHidden(0)) return;
+  teardown();
+  show("hidden", `hidden-${HIDDEN_BOARDS[0]!.id}`);
+}
+export function openHiddenBoard(index: number): void {
+  const board = HIDDEN_BOARDS[index];
+  if (!board || !canOpenHidden(index)) return;
+  openSetup({
+    kind: "level", level: hiddenLevel(board.id) as Level, mode: "hidden", journeyIndex: null, ranked: false,
+    note: T("Clear the cobwebs to uncover a statue for your Codex."),
+  });
+}
+export function backFromSetup(): void {
+  if (app.setup?.kind === "level" && app.setup.mode === "hidden") openHiddenPanel();
+  else if (app.setup?.kind === "level" && app.setup.mode === "catalog") show("catalog");
+  else show("modes");
 }
 export function startPractice(key: string): void {
   // A fresh seed per board (the browser build's Date.now + Math.random), from the platform's clock.
@@ -210,7 +302,7 @@ export function playSharedSeed(): void {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(seed) || Number.isNaN(Date.parse(seed + "T00:00:00Z"))) { toast(T("Enter a date as YYYY-MM-DD."), true); return; }
   if (seed === platform.todayUTC()) { openDailySetup(); return; }
   toast(T("Shared challenge seed: {seed}", { seed }));
-  openSetup({ kind: "level", level: dailyLevel(seed) as Level, mode: "shared", journeyIndex: null, ranked: false, note: null });
+  openSetup({ kind: "level", level: { ...dailyLevel(seed), ranked: false } as Level, mode: "shared", journeyIndex: null, ranked: false, note: null });
 }
 export function copySeed(): void {
   const date = platform.todayUTC();
@@ -224,9 +316,14 @@ function teardown(): void {
   render.clear();
 }
 export function startLevel(level: Level, mode: Mode, journeyIndex: number | null = null, restored: Session | null = null): void {
+  if (!restored && mode === "fortnight" && level.id !== `fortnight-${fortnightWindow(platform.todayUTC()).from}`) {
+    openFortnightSetup();
+    return;
+  }
   teardown();
   if (!restored) clearSnapshot();
-  const session = restored ?? new GameSession(level, {
+  const sideOrders = sideOffersForLevel(level, platform.todayUTC()).filter((order) => !save.sideOrdersDone[order.id]);
+  const session = restored ?? new GameSession({ ...level, sideOrders }, {
     allowUndo: mode === "practice" || mode === "learn",
     onEvents: (events: RulesEvent[]) => {
       // Long-term stat: webs cleared feed the Web Clearer achievement.
@@ -235,16 +332,19 @@ export function startLevel(level: Level, mode: Mode, journeyIndex: number | null
       if (cleared) { save.stats.websCleared = (save.stats.websCleared || 0) + cleared; persist(); }
     },
   }) as unknown as Session;
+  for (const order of session.state.sideOrders ?? []) {
+    if (order.done && !save.sideOrdersDone[order.id]) { save.sideOrdersDone[order.id] = true; persist(); }
+  }
   const r: Round = {
-    session, level, mode, journeyIndex, selected: -1, focus: 0, lockMs: 0, finishMs: null, lessonFinished: false, hint: null, tutorialStep: 0,
+    session, level, mode, journeyIndex, selected: -1, focus: 0, lockMs: 0, apprenticeMs: 0, finishMs: null, lessonFinished: false, hint: null, tutorialStep: 0,
   };
   app.round = r;
   lastPlayed = r;
   app.results = null;
   app.lb = null;
   show("play");
+  render.setRestoration(restoredExhibits());
   render.setLevel(level, session.state);
-  render.setRestoration(restorationFraction());
   render.setSelected(-1);
   render.setHint(null);
   syncFocus();
@@ -272,7 +372,7 @@ export function resumeSnapshot(): void {
     const session = GameSession.restore(snap, { allowUndo: snapMode === "practice" || snapMode === "learn" }) as unknown as Session;
     const level = session.level;
     const mode = (level.mode === "daily" && String(level.id) !== "daily-" + platform.todayUTC() ? "shared" : level.mode) as Mode;
-    startLevel(level, mode, level.mode === "journey" ? +String(level.id).split("-")[1]! - 1 : null, session);
+    startLevel(level, mode, level.mode === "journey" || level.mode === "catalog" ? +String(level.id).split("-")[1]! - 1 : null, session);
   } catch (e) {
     console.warn(`snapshot restore failed: ${String(e)}`);
     clearSnapshot();
@@ -293,10 +393,12 @@ export const INVALID_TEXT: Record<string, string> = {
   "target-empty": N("Nothing there to merge with."),
   "mismatch": N("Pieces must be the same kind and tier to merge."),
   "max-tier": N("That discovery is already at its highest tier."),
+  "drawer-cost": N("Discover new items. Spend discoveries to open drawers."),
   "webbed": N("Cobwebbed pieces cannot move. Merge a matching piece onto them."),
   "no-matching-need": N("No open request needs that item."),
   "bad-request": N("That request is already complete."),
 };
+export function tripleRule(): string { return `${T("merge identical pieces")} (3×)`; }
 export function canAct(): boolean {
   const r = app.round;
   return !!r && app.screen === "play" && !app.countdown && !app.modal && !r.session.finished && r.finishMs === null;
@@ -332,7 +434,8 @@ export function tutorialLine(): string | null {
 
 export function dispatch(cmd: Record<string, unknown>): void {
   const r = app.round;
-  if (!r || r.lockMs > 0 || !canAct()) return;
+  const walking = cmd.type === "apprentice-step";
+  if (!r || (r.lockMs > 0 && !walking) || !canAct()) return;
   if (!tutorialAllows(cmd)) {
     audio.cue("invalid");
     haptic(30);
@@ -340,12 +443,18 @@ export function dispatch(cmd: Record<string, unknown>): void {
     toast(T("Not yet — {step}", { step: T(currentStep()!.text) }), true);
     return;
   }
+  if (cmd.type === "deliver" && typeof cmd.request === "string" && r.session.state.sideOrders?.some((order) => order.id === cmd.request)) {
+    if (save.sideOrdersDone[cmd.request] || !sideOffers(platform.todayUTC()).some((order) => order.id === cmd.request)) {
+      toast(T("That request is already complete."), true);
+      return;
+    }
+  }
   const res = r.session.dispatch(cmd);
   if (!res.ok) {
     if (res.duplicate) return;
     audio.cue("invalid");
     haptic(30);
-    const why = T(INVALID_TEXT[res.error ?? ""] || N("That action is not allowed."));
+    const why = res.error === "need-third" ? tripleRule() : T(INVALID_TEXT[res.error ?? ""] || N("That action is not allowed."));
     announce(why, true);
     toast(why, true);
     if (typeof cmd.cell === "number") render.shakeCell(cmd.cell);
@@ -353,13 +462,36 @@ export function dispatch(cmd: Record<string, unknown>): void {
     return;
   }
   playEventSounds(res.events);
+  if (cmd.type === "deliver") {
+    for (const e of res.events) if (e.type === "deliver") app.flights.push({ icon: itemIcon(e.chain!, e.tier!), cell: cmd.cell as number, request: cmd.request as string, at: frame().frame });
+  }
+  for (const event of res.events) {
+    if (event.type === "discover" && r.mode !== "learn" && (save.codex[event.chain!] ?? -1) < event.tier!) {
+      save.codex[event.chain!] = event.tier!;
+      persist();
+    }
+    if (event.type === "side-complete" && event.request) {
+      save.sideOrdersDone[event.request] = true;
+      persist();
+      toast(T("Complete ✓"));
+    }
+    if (event.type !== "statue-found" || !event.statue || save.statues[event.statue]) continue;
+    const board = HIDDEN_BOARDS.find(({ statue }) => statue.id === event.statue);
+    if (!board) continue;
+    save.statues[event.statue] = true;
+    persist();
+    audio.cue("achievement");
+    const message = T("Statue found: {name}", { name: T(board.statue.name) });
+    announce(message);
+    toast(message);
+  }
   tutorialAdvance(res.events);
   // Brief input lock mirrors the non-interruptible resolution phase.
-  r.lockMs = 260;
-  r.selected = -1;
+  if (!walking) r.lockMs = 260;
+  if (!walking || (r.selected >= 0 && !r.session.state.cells[r.selected])) r.selected = -1;
   render.syncState(r.session.state, res.events);
-  render.setSelected(-1);
-  storeSnapshot(r.session.snapshot());
+  render.setSelected(r.selected);
+  if (!walking || res.events.some(({ type }) => type !== "apprentice-walk")) storeSnapshot(r.session.snapshot());
   if (r.session.state.status !== "active") r.finishMs = 700;
 }
 function playEventSounds(events: RulesEvent[]): void {
@@ -367,7 +499,13 @@ function playEventSounds(events: RulesEvent[]): void {
     if (e.type === "spawn") audio.cue("spawn");
     else if (e.type === "merge") { audio.cue("merge"); if (e.unwebbed) audio.cue("webClear"); }
     else if (e.type === "move") audio.cue("move");
-    else if (e.type === "deliver") audio.cue("deliver");
+    else if (e.type === "apprentice-pickup" && e.item) {
+      audio.cue("move");
+      announce(T("Apprentice carrying {name}", { name: itemName(e.item.chain, e.item.tier) }));
+    }
+    else if (e.type === "apprentice-fused") audio.cue("merge");
+    else if (e.type === "deliver" || e.type === "side-complete") audio.cue("deliver");
+    else if (e.type === "drawer-open") { audio.cue("webClear"); announce(cellLabel(e.cell!)); }
     else if (e.type === "discover") { audio.cue("discover"); announce(T("New discovery: {name}!", { name: itemName(e.chain!, e.tier!) })); }
     else if (e.type === "request-complete") { audio.cue("requestComplete"); announce(T("Request complete!")); }
     else if (e.type === "win") audio.cue("win");
@@ -395,12 +533,15 @@ export function cellTap(cell: number): void {
   const it = st.cells[cell];
   if (r.selected >= 0 && r.selected !== cell) {
     const sel = st.cells[r.selected];
+    // A tap on a different kind of piece picks that one up instead of refusing.
+    if (sel && isPiece(sel) && it && isPiece(it) && (sel.chain !== it.chain || sel.tier !== it.tier) && !r.level.tutorial) { select(cell); return; }
     if (sel && isPiece(sel)) {
       if (it && isPiece(it)) { dispatch({ type: "merge", from: r.selected, to: cell }); return; }
       if (!it) { dispatch({ type: "move", from: r.selected, to: cell }); return; }
     }
   }
   if (it && isGenerator(it)) { audio.cue("tap"); dispatch({ type: "tap", cell }); return; }
+  if (it?.sealCost) { dispatch({ type: "tap", cell }); return; }
   if (it && isPiece(it)) { select(cell); return; }
   if (it?.kind === "crate") { audio.cue("invalid"); announce(T("A crate blocks that cell."), true); return; }
   // Empty cell tap with nothing selected: acknowledge quietly.
@@ -412,11 +553,51 @@ export function deliverSelected(requestId: string): void {
   if (r.selected < 0) { announce(T("Select a piece first, then deliver it."), true); return; }
   dispatch({ type: "deliver", cell: r.selected, request: requestId });
 }
+/** The piece a tap on a request would hand over: the selected one if it fits, else the first that does; -1 if none. */
+export function deliverCell(req: Request): number {
+  const r = app.round!;
+  const cells = r.session.state.cells;
+  const fits = (cell: number): boolean => {
+    const it = cells[cell];
+    return !!it && it.kind === "piece" && !it.webbed && req.needs.some((n, i) => req.progress[i]! < n.count && n.chain === it.chain && n.tier === it.tier);
+  };
+  if (req.done) return -1;
+  if (r.selected >= 0 && fits(r.selected)) return r.selected;
+  return cells.findIndex((_, cell) => fits(cell));
+}
+export function deliverTo(req: Request): void {
+  const cell = deliverCell(req);
+  if (cell >= 0) dispatch({ type: "deliver", cell, request: req.id });
+  else showRecipe(req);
+}
+/** An unfinished request shows how its item is made and lights its Field Kit and the pieces on the way. */
+export function showRecipe(req: Request): void {
+  const r = app.round;
+  const need = req.needs.find((n, i) => req.progress[i]! < n.count);
+  if (!r || !need || !canAct()) return;
+  const cells = r.session.state.cells;
+  const kit = cells.findIndex((it) => !!it && isGenerator(it) && it.chain === need.chain);
+  const lit = cells.flatMap((it, cell) => (it && isPiece(it) && it.chain === need.chain && it.tier < need.tier ? [cell] : []));
+  r.recipe = { chain: need.chain, tier: need.tier, until: frame().frame + 360 };
+  if (kit >= 0) {
+    r.hint = { cells: [kit, ...lit], ms: 2600 };
+    render.setHint({ cell: kit });
+  }
+  app.drawer = null;
+  audio.cue("select");
+  announce(recipeText(need.chain, need.tier));
+}
+export function recipeText(chain: string, tier: number): string {
+  return Array.from({ length: tier + 1 }, (_, i) => itemName(chain, i)).join(" → ");
+}
 /** Whether the selected piece can go to a request (its Deliver button). */
 export function canDeliver(req: Request): boolean {
   const r = app.round!;
   const sel = r.selected >= 0 ? r.session.state.cells[r.selected] : null;
   return !!sel && sel.kind === "piece" && !sel.webbed && req.needs.some((n, i) => req.progress[i]! < n.count && n.chain === sel.chain && n.tier === sel.tier);
+}
+export function sideRequests(): SideOrder[] {
+  return sideOffers(platform.todayUTC()).map((order) => ({ ...order, done: !!save.sideOrdersDone[order.id] }));
 }
 /** The cells the selected piece may merge onto (the 2D board's marks). */
 export function mergeTargets(): Set<number> {
@@ -426,7 +607,10 @@ export function mergeTargets(): Set<number> {
   const st = r.session.state;
   const sel = st.cells[r.selected];
   if (!sel || !isPiece(sel) || sel.webbed) return out;
-  for (let i = 0; i < st.cells.length; i++) if (i !== r.selected && canMergeItems(st, sel, st.cells[i])) out.add(i);
+  for (let i = 0; i < st.cells.length; i++) {
+    if (i === r.selected || !canMergeItems(st, sel, st.cells[i])) continue;
+    if (st.mergeCount !== 3 || thirdMergeCell(st, r.selected, i) >= 0) out.add(i);
+  }
   return out;
 }
 export function showHint(): void {
@@ -437,11 +621,13 @@ export function showHint(): void {
   if (!hint) { announce(T("No moves available."), true); toast(T("No moves available.")); return; }
   audio.cue("hint");
   render.setHint(hint);
-  r.hint = { cells: hint.kind === "merge" ? [hint.from!, hint.to!] : [hint.cell!], ms: 2600 };
-  const text = hint.kind === "tap"
+  r.hint = { cells: hint.kind === "merge" ?
+    [hint.from!, hint.to!, ...(hint.third === undefined ? [] : [hint.third])] : [hint.cell!], ms: 2600 };
+  const text = hint.kind === "drawer" ? `${T("Hint")} · ${cellLabel(hint.cell!)}` : hint.kind === "tap"
     ? T("Hint: tap the Field Kit for {chain}.", { chain: chainName(hint.chain) })
     : hint.kind === "merge"
-      ? T("Hint: merge the two {name} pieces.", { name: itemName(hint.chain, hint.tier) })
+      ? (hint.third === undefined ? T("Hint: merge the two {name} pieces.", { name: itemName(hint.chain, hint.tier) })
+        : `${T("Hint")} · 3× ${itemName(hint.chain, hint.tier)}`)
       : T("Hint: deliver the {name} to its request.", { name: itemName(hint.chain, hint.tier) });
   announce(text);
   toast(text);
@@ -494,19 +680,31 @@ export function finishLevel(lessonFinished = false): void {
   const res = session.results();
   if (lessonFinished && mode === "learn") { res.status = "won"; res.terminalReason = "lesson-complete"; }
   const won = res.status === "won";
+  const previousBest: number | null = (mode === "journey" && journeyIndex !== null ? save.journey.completed[journeyIndex]?.score
+    : mode === "catalog" && journeyIndex !== null ? save.catalog[journeyIndex]?.score
+      : mode === "challenge" ? save.challenges[level.id]?.score
+        : mode === "daily" ? save.dailies[platform.todayUTC()]?.score
+        : mode === "fortnight" ? save.fortnights[level.id.slice("fortnight-".length)] : undefined) ?? null;
   save.stats.sessions++;
   save.stats.merges += session.state.stats.merges;
   const today = platform.todayUTC();
   if (won) {
-    if (mode === "journey" && journeyIndex !== null) {
-      const prev = save.journey.completed[journeyIndex];
-      if (!prev || res.total > prev.score) save.journey.completed[journeyIndex] = { score: res.total, moves: res.movesUsed, seconds: res.elapsedSeconds };
+    if ((mode === "journey" || mode === "catalog") && journeyIndex !== null) {
+      const progress = mode === "journey" ? save.journey.completed : save.catalog;
+      const prev = progress[journeyIndex];
+      if (!prev || res.total > prev.score) progress[journeyIndex] = { score: res.total, moves: res.movesUsed, seconds: res.elapsedSeconds };
     } else if (mode === "daily") {
       if (!save.dailies[today]) {
         save.dailies[today] = { score: res.total, completed: true };
         if (!save.dailyStreakDays.includes(today)) save.dailyStreakDays.push(today);
       } else if (res.total > save.dailies[today].score) save.dailies[today].score = res.total;
+    } else if (mode === "challenge") {
+      if (!save.challenges[level.id] || res.total > save.challenges[level.id].score) save.challenges[level.id] = { score: res.total, moves: res.movesUsed };
+    } else if (mode === "fortnight") {
+      const period = level.id.slice("fortnight-".length);
+      save.fortnights[period] = Math.max(save.fortnights[period] ?? 0, res.total);
     } else if (mode === "learn") save.stats.lessonsDone[level.id] = true;
+    else if (mode === "hidden") save.hiddenBoards[level.id] = true;
     // Codex: fold discoveries into the long-term collection.
     for (const [chain, tier] of Object.entries(session.state.discovered)) save.codex[chain] = Math.max(save.codex[chain] ?? -1, tier);
   }
@@ -520,12 +718,12 @@ export function finishLevel(lessonFinished = false): void {
     persist();
     toast(T("Daily score saved to this device’s board."));
   }
-  app.results = { res, unlocked, won };
+  app.results = { res, unlocked, won, previousBest };
   if (unlocked.length) audio.cue("achievement");
   const headline = resultHeadline();
   announce(T("{headline} Total score {total}.", { headline, total: res.total }), true);
   postToLeaderboard(r, res);
-  show("results", "btn-retry");
+  show("results", hasNext() ? "btn-next" : "btn-retry");
   render.setActive(false);
 }
 export function resultHeadline(x = app.results!): string {
@@ -552,7 +750,7 @@ function checkAchievements(session: Session, won: boolean): { id: string; name: 
 /** Signed in: Journey, Daily and Challenge totals go to the high-score board through score-script.js (src/main.js postToLeaderboard). */
 function postToLeaderboard(r: Round, res: Results): void {
   app.lb = null;
-  if (!platform.signedIn() || (r.mode !== "journey" && r.mode !== "daily" && r.mode !== "challenge")) return;
+  if (!platform.signedIn() || r.level.ranked === false || (r.mode !== "journey" && r.mode !== "daily" && r.mode !== "challenge")) return;
   app.lb = "posting";
   const results = app.results;
   void platform.postLeaderboard(res.total).then((p) => { if (app.results === results) app.lb = p; });
@@ -564,13 +762,27 @@ export function leaderboardLine(): string | null {
   if (!lb.posted) return strings.t("starhermit.leaderboardNotPosted");
   return lb.rank ? strings.t("starhermit.leaderboardRank", { rank: lb.rank }) : strings.t("starhermit.leaderboardPosted");
 }
-let lastPlayed: Round | null = null;
+export let lastPlayed: Round | null = null;
 export function retry(): void { const r = lastPlayed; if (r) startLevel(r.level, r.mode, r.journeyIndex); }
 export function hasNext(): boolean {
   const r = lastPlayed, x = app.results;
-  return !!r && !!x && r.mode === "journey" && x.won && r.journeyIndex !== null && r.journeyIndex + 1 < JOURNEY_COUNT;
+  if (!r || !x?.won || r.journeyIndex === null) return false;
+  const next = r.journeyIndex + 1;
+  return (r.mode === "journey" && next < JOURNEY_COUNT) ||
+    (r.mode === "catalog" && next < CATALOG_COUNT && next % CATALOG_STAGES_PER_WING !== 0);
 }
-export function nextStage(): void { const r = lastPlayed!; startLevel(journeyLevel(r.journeyIndex! + 1) as Level, "journey", r.journeyIndex! + 1); }
+export function nextStage(): void {
+  const r = lastPlayed!;
+  const index = r.journeyIndex! + 1;
+  const level = r.mode === "catalog" ? catalogLevel(index) : journeyLevel(index);
+  startLevel(level as Level, r.mode, index);
+}
+export function showHiddenPanelAfterResult(): boolean {
+  return !!app.results?.won && (lastPlayed?.mode === "hidden" || (lastPlayed?.mode === "journey" && lastPlayed.journeyIndex === 0));
+}
+export function showGalleryAfterResult(): boolean {
+  return !!app.results?.won && lastPlayed?.mode === "journey" && lastPlayed.journeyIndex === 0;
+}
 export function resultsHome(): void { teardown(); app.results = null; goHome(); }
 
 // ------------------------------------------------------------------ settings and account
@@ -603,6 +815,7 @@ platform.onAdopt((doc) => {
   adoptSave(doc as unknown as Record<string, unknown>);
   toast(T("progress synced"));
 });
+platform.onPlayer(() => { if (app.screen === "visits") enterVisits(); });
 
 // ------------------------------------------------------------------ input
 function moveFocus(dc: number, dr: number): void {
@@ -621,6 +834,7 @@ export function cellLabel(i: number): string {
   const pos = T("row {row}, column {col}", { row: Math.floor(i / r.level.cols) + 1, col: (i % r.level.cols) + 1 });
   if (!it) return T("Empty cell, {pos}", { pos });
   if (it.kind === "generator") return T("Field Kit generator for {chain}, {pos}. Activate to produce an item.", { chain: chainName(it.chain), pos });
+  if (it.sealCost) return `${T("Sealed Drawers")}, ${pos}. ${T("Discoveries")} ${r.session.state.drawerCredits}/${it.sealCost}`;
   if (it.kind === "crate") return T("Crate blocking the cell, {pos}", { pos });
   const name = itemName(it.chain, it.tier);
   return it.webbed ? T("{name}, tier {tier}, cobwebbed — cannot move, {pos}", { name, tier: it.tier + 1, pos }) : T("{name}, tier {tier}, {pos}", { name, tier: it.tier + 1, pos });
@@ -632,8 +846,9 @@ onAction((e) => {
   if (app.screen !== "play") {
     // Escape on a list screen goes back, as its Back button.
     if (e.action === "cancel" && fresh && !ui.capturingKeys()) {
-      if (app.screen === "journey" || app.screen === "setup") show("modes");
-      else if (app.screen === "modes") goHome();
+      if (app.screen === "setup") backFromSetup();
+      else if (app.screen === "journey" || app.screen === "catalog" || app.screen === "visits") show("modes");
+      else if (app.screen === "modes" || app.screen === "hidden") goHome();
     }
     return;
   }
@@ -671,13 +886,17 @@ let lastTouch = -1e9;
 const queued: { kind: "down" | "move" | "up" | "cancel"; x: number; y: number }[] = [];
 const inRect = (x: number, y: number, q: { x: number; y: number; w: number; h: number } | null): boolean => !!q && x >= q.x && y >= q.y && x <= q.x + q.w && y <= q.y + q.h;
 function inPlayfield(x: number, y: number): boolean {
-  return app.screen === "play" && !!app.round && !options.domBoard && inRect(x, y, render.playfield()) && !inRect(x, y, app.drawerRect);
+  return app.screen === "play" && !!app.round && inRect(x, y, render.playfield()) && !inRect(x, y, app.drawerRect);
 }
 function requestAt(x: number, y: number): string | null { return app.requestRects.find((q) => inRect(x, y, q))?.id ?? null; }
+/** The cell under a window pixel on either board. */
+function cellAt(x: number, y: number): number {
+  return options.domBoard ? app.cellRects.findIndex((q) => inRect(x, y, q)) : render.pick(x, y);
+}
 function boardDown(x: number, y: number): void {
   if (!inPlayfield(x, y) || app.modal) { down = null; return; }
   if (app.drawer) { app.drawer = null; down = null; return; } // a press on the board closes the drawers
-  down = { cell: render.pick(x, y), x, y, dragging: false };
+  down = { cell: cellAt(x, y), x, y, dragging: false };
 }
 function boardMove(x: number, y: number): void {
   const r = app.round;
@@ -691,7 +910,7 @@ function boardMove(x: number, y: number): void {
     }
   }
   if (down.dragging) {
-    render.setDragTarget(render.pick(x, y));
+    render.setDragTarget(cellAt(x, y));
     app.dragOver = requestAt(x, y);
   }
 }
@@ -702,10 +921,10 @@ function boardUp(x: number, y: number, cancelled: boolean): void {
   app.dragOver = null;
   syncFocus();
   if (!d || cancelled) return;
-  if (!d.dragging) { if (d.cell >= 0) cellTap(d.cell); return; }
+  if (!d.dragging) { if (d.cell >= 0 && !options.domBoard) cellTap(d.cell); return; } // 2D cells are buttons
   const req = requestAt(x, y);
   if (req) { dispatch({ type: "deliver", cell: d.cell, request: req }); return; }
-  const target = render.pick(x, y);
+  const target = cellAt(x, y);
   if (target < 0 || target === d.cell) return;
   const it = app.round?.session.state.cells[target];
   if (it && isPiece(it)) dispatch({ type: "merge", from: d.cell, to: target });
@@ -757,7 +976,9 @@ onStart(() => {
   applyLook();
   applyOptions();
   render.setActive(false);
-  goHome();
+  const invitedVisit = launchContext()?.sessionId;
+  if (invitedVisit && platform.signedIn()) openVisits(invitedVisit);
+  else goHome();
 });
 onPreferencesChange((p) => { render.setReducedMotion(p.reducedMotion); applyOptions(); });
 onSessionEnded(() => toast(T("cloud sync unavailable")));
@@ -798,6 +1019,13 @@ onFixedUpdate(() => {
   const r = app.round;
   if (!r || app.screen !== "play") return;
   if (r.lockMs > 0) r.lockMs -= STEP_MS;
+  if (canAct() && r.session.state.apprentices?.some((helper) => helper.job)) {
+    r.apprenticeMs += STEP_MS;
+    if (r.apprenticeMs >= 200) {
+      r.apprenticeMs = 0;
+      dispatch({ type: "apprentice-step" });
+    }
+  } else r.apprenticeMs = 0;
   if (r.hint) { r.hint.ms -= STEP_MS; if (r.hint.ms <= 0) { r.hint = null; render.setHint(null); } }
   if (r.finishMs !== null) {
     r.finishMs -= STEP_MS;

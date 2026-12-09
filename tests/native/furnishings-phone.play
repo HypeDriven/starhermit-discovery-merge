@@ -1,0 +1,122 @@
+# viewport 390x844
+# Restore the first Journey exhibit, arrange it and reopen the room.
+until 300 Discovery Merge
+frames 30
+click =Play
+until 60 Choose a mode
+frames 10
+click Journey
+until 60 Atelier of Dawn
+frames 10
+click First Shelf
+until 60 =Start
+frames 10
+click =Start
+until 120 =Ready
+frames 120
+key ArrowDown 1
+frames 1
+key ArrowDown 1
+frames 1
+key ArrowRight 1
+frames 1
+key ArrowRight 1
+frames 1
+key ArrowRight 1
+frames 1
+key ArrowRight 1
+frames 1
+key Enter 1
+frames 20
+key Enter 1
+frames 20
+key ArrowUp 1
+frames 1
+key ArrowUp 1
+frames 1
+key ArrowLeft 1
+frames 1
+key Enter 1
+frames 3
+key ArrowDown 1
+frames 1
+key ArrowDown 1
+frames 1
+key ArrowLeft 1
+frames 1
+key Enter 1
+frames 20
+key Enter 1
+frames 3
+click =Requests
+frames 10
+click =Deliver selected piece
+frames 20
+key Escape 1
+frames 5
+key ArrowRight 1
+frames 1
+key ArrowRight 1
+frames 1
+key Enter 1
+frames 20
+key Enter 1
+frames 20
+key ArrowUp 1
+frames 1
+key ArrowUp 1
+frames 1
+key ArrowLeft 1
+frames 1
+key ArrowLeft 1
+frames 1
+key Enter 1
+frames 3
+key ArrowDown 1
+frames 1
+key ArrowDown 1
+frames 1
+key ArrowDown 1
+frames 1
+key ArrowDown 1
+frames 1
+key ArrowRight 1
+frames 1
+key Enter 1
+frames 20
+key Enter 1
+frames 3
+click =Requests
+frames 10
+click =Deliver selected piece
+frames 20
+key Escape 1
+frames 5
+until 120 Cabinet restored!
+frames 150
+touch =Furnishings
+until 120 Gallery floor
+touch =Brass Lantern
+until 120 Brass Lantern at 20% × 40%
+save gallery-picked
+touch =Gallery floor
+until 120 Brass Lantern at 50% × 50%
+key ArrowRight 1
+until 120 Brass Lantern at 55% × 50%
+save gallery-rearranged
+touch =Close
+touch =Home
+until 120 Furnishings. Arrange restored exhibits
+touch Furnishings. Arrange restored exhibits
+until 120 Gallery floor
+touch =Brass Lantern
+until 120 Brass Lantern at 55% × 50%
+touch =Close
+touch Journey.
+until 120 Stage 2
+touch Stage 2,
+until 120 =Start
+touch =Start
+until 120 =Ready
+frames 120
+save gallery-on-next-board

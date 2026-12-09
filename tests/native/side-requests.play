@@ -1,0 +1,63 @@
+# Deliver a resident side request and verify that it remains complete away from the board.
+# viewport 1200x1200
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Score Chase
+until 90 Shared seed date
+touch =YYYY-MM-DD
+type 2025-01-02
+touch =Play seed
+until 90 Unranked
+touch =Start
+until 300 =Go!
+frames 60
+expect Side requests
+touch row 2, column 1
+touch row 5, column 6
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch row 6, column 2
+touch row 7, column 6
+frames 20
+touch row 5, column 6
+touch row 7, column 6
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch row 3, column 2
+touch row 3, column 3
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch Field Kit generator for Expedition Tools
+frames 20
+touch row 5, column 6
+touch row 6, column 2
+frames 20
+touch row 3, column 3
+touch row 6, column 2
+frames 20
+touch row 6, column 2
+touch row 7, column 6
+frames 20
+touch row 7, column 6
+touch =Deliver selected piece
+frames 20
+until 90 Complete ✓
+save side-order-complete
+touch =Pause
+until 90 =Leave round
+touch =Leave round
+until 90 Discovery Merge
+touch Curator Profile
+until 90 Side requests
+expect Daily visitor
+expect Wayfinder Compass
+expect Complete ✓
+save side-order-in-profile

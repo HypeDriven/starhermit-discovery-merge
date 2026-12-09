@@ -1,0 +1,30 @@
+# viewport 1200x1000
+# Send a novice, carry a real piece, then fuse for the far side of the tray.
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch =Challenge. Move limits, speed targets, dense boards · ranked
+until 90 Apprentice Cabinet
+touch Apprentice Cabinet.
+until 90 Unranked
+touch =Start
+until 120 =Ready
+frames 120
+expect =Merge apprentices
+touch =Collect Surveyor’s Pick
+until 120 Apprentice carrying Surveyor’s Pick
+save novice-carrying
+until 120 Complete ✓
+touch =Merge apprentices
+frames 30
+save fused-apprentice
+touch =Collect Prayer Beads
+until 300 Apprentice carrying Prayer Beads
+save senior-carrying
+touch =Pause
+until 120 =Paused
+touch =Leave round
+until 120 =Resume paused board
+touch =Resume paused board
+until 120 Apprentice carrying Prayer Beads
+until 300 Cabinet restored!

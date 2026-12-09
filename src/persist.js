@@ -3,6 +3,7 @@
 // Never stores credentials or launch tokens.
 
 import { hashState } from './engine/rng.js';
+import { galleryLayout, mergeGallery } from './gallery.js';
 
 export const SAVE_VERSION = 1;
 const KEY = 'discovery-merge.save.v1';
@@ -41,9 +42,16 @@ function freshSave() {
     version: SAVE_VERSION,
     settings: { ...DEFAULT_SETTINGS },
     journey: { completed: {}, bests: {} }, // index -> {score, moves, seconds}
+    catalog: {}, // catalog stage index -> {score, moves, seconds}
     dailies: {}, // date -> {score, completed}
+    fortnights: {}, // event period start -> best score
+    challenges: {}, // challenge level id -> {score, moves}
+    sideOrdersDone: {}, // resident or dated visitor request id -> true
+    gallery: {}, // exhibit id -> normalized floor coordinates and edit time
     dailyStreakDays: [],
     codex: {}, // chain -> max tier discovered
+    statues: {}, // statue id -> true
+    hiddenBoards: {}, // board id -> true
     achievements: {}, // id -> timestamp
     stats: { sessions: 0, merges: 0, websCleared: 0, lessonsDone: {} },
     leaderboardLocal: [], // casual local board entries
@@ -67,6 +75,7 @@ export function loadSave() {
       ...base, ...body, version: SAVE_VERSION,
       settings: { ...base.settings, ...(body.settings || {}) },
       journey: { ...base.journey, ...(body.journey || {}) },
+      gallery: galleryLayout(body.gallery),
       stats: { ...base.stats, ...(body.stats || {}) },
     };
   } catch (e) {
@@ -105,6 +114,7 @@ export function parseSave(json) {
       ...base, ...body, version: SAVE_VERSION,
       settings: { ...base.settings, ...(body.settings || {}) },
       journey: { ...base.journey, ...(body.journey || {}) },
+      gallery: galleryLayout(body.gallery),
       stats: { ...base.stats, ...(body.stats || {}) },
     };
   } catch {
@@ -130,6 +140,10 @@ export function mergeSaves(remote, local) {
   for (const [k, v] of Object.entries(local.journey?.completed || {})) completed[k] = better(completed[k], v);
   out.journey = { ...base.journey, ...(remote.journey || {}), ...(local.journey || {}), completed,
     bests: { ...(remote.journey?.bests || {}), ...(local.journey?.bests || {}) } };
+  out.catalog = { ...remote.catalog };
+  for (const [index, result] of Object.entries(local.catalog || {})) {
+    out.catalog[index] = better(out.catalog[index], result);
+  }
 
   const dailies = { ...(remote.dailies || {}) };
   for (const [d, v] of Object.entries(local.dailies || {})) {
@@ -137,11 +151,21 @@ export function mergeSaves(remote, local) {
     dailies[d] = !r ? v : { ...r, ...v, completed: !!(r.completed || v.completed), score: Math.max(r.score || 0, v.score || 0) };
   }
   out.dailies = dailies;
+  out.fortnights = { ...remote.fortnights };
+  for (const [period, score] of Object.entries(local.fortnights || {})) {
+    out.fortnights[period] = Math.max(out.fortnights[period] ?? 0, score);
+  }
+  out.challenges = { ...remote.challenges };
+  for (const [id, result] of Object.entries(local.challenges || {})) out.challenges[id] = better(out.challenges[id], result);
+  out.sideOrdersDone = { ...remote.sideOrdersDone, ...local.sideOrdersDone };
+  out.gallery = mergeGallery(remote.gallery, local.gallery);
   out.dailyStreakDays = [...new Set([...(remote.dailyStreakDays || []), ...(local.dailyStreakDays || [])])].sort();
 
   const codex = { ...(remote.codex || {}) };
   for (const [c, t] of Object.entries(local.codex || {})) codex[c] = Math.max(codex[c] ?? -1, t);
   out.codex = codex;
+  out.statues = { ...remote.statues, ...local.statues };
+  out.hiddenBoards = { ...remote.hiddenBoards, ...local.hiddenBoards };
 
   const ach = { ...(remote.achievements || {}) };
   for (const [id, at] of Object.entries(local.achievements || {})) ach[id] = !ach[id] || String(at) < String(ach[id]) ? at : ach[id];

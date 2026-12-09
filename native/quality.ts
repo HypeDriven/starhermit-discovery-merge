@@ -3,15 +3,15 @@
 // size (the game sets it; since minor 23 the runtime keeps a game's
 // mapSize), ambient occlusion (resolution and samples), bloom resolution,
 // the grade, anti-aliasing and the textures' anisotropy. The game's own art
-// is the browser build's four presets and budgets (src/gfx.js TABLE /
+// uses four presets and budgets (the original browser build's src/gfx.js TABLE /
 // BUDGETS, each tuned to hold 60 FPS on the weakest GPU its Auto gave it),
 // keyed by the runtime's quality tier (frame().quality); the merge sparks
 // and the dust motes scale with the level's particle budget over the tier's
 // anchor level (at most 4×, capped at the pools). The runtime owns the rest
 // of what the old Graphics panel did: Auto and the level choice, render
 // scale and the pixel-ratio cap, adaptive resolution, the frame-rate limit
-// and readout, and the MSAA samples. The per-category overrides of the old
-// panel are not offered (the runtime's Options choose a level).
+// and readout, and the MSAA samples. StarHermit Options owns Auto and
+// Custom, including limits on the effects requested by the scene.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 

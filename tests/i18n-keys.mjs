@@ -1,8 +1,9 @@
 // Key extraction for the i18n coverage test (also handy for listing keys).
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHAINS, THEMES, CHALLENGES, JOURNEY_COUNT, journeyLevel, tutorialLevels } from '../src/content.js';
+import { CHAINS, THEMES, CHALLENGES, HIDDEN_BOARDS, JOURNEY_COUNT, journeyLevel, tutorialLevels } from '../src/content.js';
 import { ACHIEVEMENTS } from '../src/persist.js';
+import { CATALOG_BOARD_KEYS, CATALOG_TIER_KEYS } from '../src/catalog.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 
@@ -30,11 +31,18 @@ export function sourceKeys() {
 export function contentKeys() {
   const keys = new Set();
   const add = (...v) => v.forEach((s) => { if (typeof s === 'string' && s) keys.add(s); });
-  for (const c of Object.values(CHAINS)) { add(c.name); for (const t of c.tiers) add(t.name); }
+  for (const c of Object.values(CHAINS)) {
+    add(c.name);
+    if (!c.catalog) for (const t of c.tiers) add(t.name);
+  }
+  add(...CATALOG_BOARD_KEYS, ...CATALOG_TIER_KEYS);
   add('Unknown');
   for (const t of THEMES) add(t.name, t.ambience);
   for (let i = 0; i < JOURNEY_COUNT; i++) add(journeyLevel(i).name);
-  for (const c of CHALLENGES) add(c.name, c.blurb);
+  for (const c of CHALLENGES) {
+    if (!c.triple) add(c.name, c.blurb);
+  }
+  for (const b of HIDDEN_BOARDS) add(b.name, b.statue.name);
   for (const l of tutorialLevels()) { add(l.name); for (const s of l.tutorial.steps) add(s.text); }
   for (const a of ACHIEVEMENTS) add(a.name, a.desc);
   return keys;

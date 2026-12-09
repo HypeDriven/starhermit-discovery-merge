@@ -1,0 +1,31 @@
+# viewport 1200x1000
+# A fresh guest can start another wing and restore a different family.
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Expanded Catalog. 90 commission boards
+until 120 =Midnight Observatory
+touch =Midnight Observatory
+until 120 =Optics · First commission
+expect Optics · Workshop. Locked
+touch =Optics · First commission
+until 90 Unranked
+touch =Start
+until 240 Optics sample, tier 1, row 5, column 4
+touch =Optics sample, tier 1, row 5, column 4
+touch =Optics sample, tier 1, row 2, column 1
+until 120 Optics material, tier 2, row 2, column 1
+frames 25
+touch =Optics material, tier 2, row 2, column 1
+until 60 =Deliver selected piece
+touch =Deliver selected piece
+until 180 Cabinet restored!
+touch =Home
+until 120 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Expanded Catalog. 90 commission boards
+until 120 1 / 90 stages restored
+until 120 Optics · First commission. Complete ✓
+expect =Optics · Workshop
+save optics-commission-completed

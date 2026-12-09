@@ -1,0 +1,56 @@
+# Both drawers must open before a compass fits in the cabinet.
+# viewport 1200x1200
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch =Challenge. Move limits, speed targets, dense boards · ranked
+until 90 Sealed Drawers
+touch =Sealed Drawers. Discover new items. Spend discoveries to open drawers.
+until 90 Unranked
+touch =Start
+until 300 =Go!
+frames 60
+touch =Sealed Drawers, row 1, column 2. Discoveries 0/1
+until 90 Discover new items. Spend discoveries to open drawers.
+touch =Field Brush, tier 1, row 2, column 1
+touch =Field Brush, tier 1, row 2, column 2
+frames 20
+touch =Sealed Drawers, row 1, column 2. Discoveries 1/1
+frames 20
+touch Field Kit generator for
+frames 20
+touch Field Kit generator for
+frames 20
+touch =Field Brush, tier 1, row 1, column 2
+touch =Field Brush, tier 1, row 2, column 1
+frames 20
+touch =Surveyor’s Pick, tier 2, row 2, column 1
+touch =Surveyor’s Pick, tier 2, row 2, column 2
+frames 20
+touch =Sealed Drawers, row 1, column 3. Discoveries 1/1
+frames 20
+touch Field Kit generator for
+frames 20
+touch Field Kit generator for
+frames 20
+touch =Field Brush, tier 1, row 1, column 3
+touch =Field Brush, tier 1, row 2, column 1
+frames 20
+touch Field Kit generator for
+frames 20
+touch Field Kit generator for
+frames 20
+touch =Field Brush, tier 1, row 1, column 2
+touch =Field Brush, tier 1, row 1, column 3
+frames 20
+touch =Surveyor’s Pick, tier 2, row 1, column 3
+touch =Surveyor’s Pick, tier 2, row 2, column 1
+frames 20
+touch =Brass Lantern, tier 3, row 2, column 1
+touch =Brass Lantern, tier 3, row 2, column 2
+frames 20
+touch =Wayfinder Compass, tier 4, row 2, column 2
+touch =Deliver selected piece
+frames 20
+until 120 Cabinet restored!
+save sealed-drawers-results

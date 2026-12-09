@@ -4,12 +4,12 @@
 
 Combine identical objects to unlock a branching discovery chain and restore themed scenes — an explorer's cabinet that grows into a living diorama.
 
-A StarHermit engine script game (engine 1.26.1): one package played natively by the StarHermit client and in browsers by the engine's web runtime. See `spec.md` for the full running spec.
+A StarHermit engine script game (engine 1.59.0): one package played natively by the StarHermit client and in browsers by the engine's web runtime. See `spec.md` for the full running spec.
 
 ## Run
 
 ```sh
-STARHERMIT=~/sh/runtime/1.26.1/starhermit-1.26.1-linux-x86_64/starhermit
+STARHERMIT=~/sh/runtime/1.59.0/starhermit-1.59.0-linux-x86_64/starhermit
 $STARHERMIT .            # play natively (a guest)
 npm run package          # rewrite the web loader index.html + starhermit-files.json (after every change)
 ```
@@ -19,6 +19,7 @@ npm run package          # rewrite the web loader index.html + starhermit-files.
 ```sh
 npm test                 # rules, save and i18n unit tests; tsc, starhermit check, the native play scripts
 npm run test:browser     # the packaged loader in Chrome on the GPU (desktop, phone, phone landscape)
+node tools/touch-play.mjs PACKAGE ENGINE_DIR SCREENSHOTS  # K3s phone route with reload
 npm run plays            # regenerate tests/native/journey-stages.play from the rules
 npm run css              # convert tools/ui-style.css into assets/ui-style.json
 ```

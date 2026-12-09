@@ -1,0 +1,10 @@
+# viewport 390x844
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Cabinet visits. Visit another cabinet and leave a gift.
+until 120 Sign in to visit another cabinet.
+expect Sign in
+save visits-guest-signin
+touch =Back
+until 120 Choose a mode

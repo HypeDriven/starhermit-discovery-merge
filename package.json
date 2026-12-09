@@ -6,10 +6,11 @@
   "type": "module",
   "scripts": {
     "test": "npm run test:unit && npm run test:native",
-    "test:unit": "node --test tests/rules.test.mjs tests/i18n.test.mjs tests/save.test.mjs",
+    "test:unit": "node tools/bundle-server.mjs --check && node --test tests/rules.test.mjs tests/i18n.test.mjs tests/save.test.mjs tests/visits.test.mjs",
     "test:native": "node tests/native.mjs",
     "test:browser": "node tools/browser-play.mjs .",
     "package": "node tools/package-web.mjs",
+    "server:bundle": "node tools/bundle-server.mjs",
     "css": "node tools/css.mjs",
     "plays": "node tools/gen-plays.mjs"
   },

@@ -1,0 +1,18 @@
+# A calendar-independent replay of the active Fortnight Cabinet.
+# viewport 1200x1200
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Fortnight Cabinet
+until 90 Next rotation
+touch =Start
+until 300 =Go!
+frames 60
+touch row 2, column 1
+touch row 2, column 2
+until 90 merges 10
+frames 20
+touch row 2, column 2
+touch =Deliver selected piece
+until 90 requests 180
+save fortnight-opening

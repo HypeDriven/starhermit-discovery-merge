@@ -1,0 +1,29 @@
+# viewport 390x844
+# Play the first ceramics commission and advance to the two-family workshop.
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch Expanded Catalog. 90 commission boards
+until 120 0 / 90 stages restored
+expect Ceramics · Workshop. Locked
+touch =Ceramics · First commission
+until 90 Unranked
+touch =Start
+until 240 Ceramics sample, tier 1, row 1, column 3
+touch =Ceramics sample, tier 1, row 1, column 3
+touch =Ceramics sample, tier 1, row 2, column 4
+until 120 Ceramics material, tier 2, row 2, column 4
+frames 25
+touch =Ceramics material, tier 2, row 2, column 4
+touch =Requests
+until 120 =Deliver selected piece
+touch =Deliver selected piece
+until 180 Cabinet restored!
+save ceramics-commission
+touch =Next stage
+until 120 =Ready
+frames 120
+touch =Requests
+until 90 Ceramics study
+expect Weaving material
+save ceramics-workshop

@@ -58,7 +58,7 @@ async function choose(locale: string): Promise<void> {
   settings.set("ui.language", { choice: locale });
 }
 
-/** Existing in-game Options buttons open the game language panel and the runtime's options. */
+/** Opens the game's language panel. */
 export function openLocalizedOptions(): void { visible = true; }
 
 /** Registered after the game's render callbacks, so the modal receives input first. */

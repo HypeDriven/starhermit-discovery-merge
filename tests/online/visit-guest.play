@@ -1,0 +1,27 @@
+# viewport 390x844
+until 360 Discovery Merge
+touch =Play
+until 120 Choose a mode
+touch Cabinet visits. Visit another cabinet and leave a gift.
+until 120 =Visit code
+touch =Visit code
+type @VISIT_CODE@
+touch =Join visit
+until 900 =Your cabinet
+touch =Your cabinet
+until 700 Gift received: Surveyor’s Pick
+expect Surveyor’s Pick, tier 2, row 1, column 2
+save gift-received
+touch =Back
+until 500 Resume visit with alpha
+touch =Resume visit with alpha
+until 360 Gift received: Surveyor’s Pick
+touch =Your cabinet
+until 180 Wild Sprout, tier 1, row 2, column 2
+touch =Wild Sprout, tier 1, row 2, column 2
+touch =Wild Sprout, tier 1, row 2, column 3
+until 180 Cabinet Fern, tier 2, row 2, column 3
+touch =Cabinet Fern, tier 2, row 2, column 3
+touch =Leave selected curiosity
+until 180 Gift placed: Cabinet Fern
+save return-gift

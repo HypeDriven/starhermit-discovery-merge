@@ -1,0 +1,26 @@
+# viewport 390x844
+# A phone guest sends both apprentices from the Requests drawer.
+until 300 Discovery Merge
+touch =Play
+until 90 Choose a mode
+touch =Challenge. Move limits, speed targets, dense boards · ranked
+until 90 Apprentice Cabinet
+touch Apprentice Cabinet.
+until 90 Unranked
+touch =Start
+until 120 =Ready
+frames 120
+touch =Requests
+until 120 =Merge apprentices
+touch =Collect Surveyor’s Pick
+frames 48
+save novice-carrying-phone
+frames 60
+touch =Requests
+until 120 Complete ✓
+touch =Merge apprentices
+frames 30
+touch =Collect Prayer Beads
+frames 120
+save senior-carrying-phone
+until 300 Cabinet restored!

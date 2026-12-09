@@ -11,7 +11,7 @@ This document describes Discovery Merge as it ships today. Present tense through
 | Genre | Solo merge/discovery puzzle with request goals |
 | Players | 1; per-device daily board |
 | Session length | Journey stage 1–4 min; Daily 5–10 min; Learn lesson under a minute |
-| Platforms | StarHermit engine 1.55.0 script game: natively in the StarHermit client, and in desktop and mobile browsers (portrait and landscape) by the engine's web runtime; a full 2D board option |
+| Platforms | StarHermit engine 1.59.0 script game: natively in the StarHermit client, and in desktop and mobile browsers (portrait and landscape) by the engine's web runtime; a full 2D board option |
 | Rendering | `starhermit:scene` tabletop diorama (three.js-like); `starhermit:ui` immediate-mode menus, HUD and dialogs, with every cell an accessibility target |
 | Backend | `score-script.js` (platform game script) posts ranked totals to the `high-score` board; fully playable as a guest and offline |
 
@@ -19,7 +19,7 @@ This document describes Discovery Merge as it ships today. Present tense through
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the `control.*` keys and `engine.gamepad.*` buttons |
+| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.59.0`, `engine.minor=59`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the `control.*` keys and `engine.gamepad.*` buttons |
 | `index.html`, `starhermit-files.json` | The engine's web loader and the package's file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry module: screen flow, rounds and their snapshot, the play controller (selection, merges, moves, deliveries, drags, lesson gating), events → sounds and announcements, Undo / Hint / camera, results, progression, achievements, the device's daily board, score posting, input actions, the fixed-step clock and the lifecycle |
 | `native/screens.ts` | Every screen, the HUD (rails or drawers and the thumb tray, the lesson banner, the 2D board), the dialogs and toasts (`starhermit:ui`); layouts by window size |
@@ -54,7 +54,7 @@ Discovery Merge is a quiet cabinet-keeper fantasy: a lamp-lit desk, a felt-lined
 
 **Target player:** someone who likes tidy, low-stress puzzle sessions (merge games, sorting games) and enjoys collecting; comfortable on a phone, happy on a desktop.
 
-**First 60 seconds.** The title screen shows the key art, one big Play button and three cards (Daily Cabinet, Journey, Curator Profile). Play opens the mode grid where Learn is first. Learn runs four lessons that each introduce one rule and gate input until the player performs it (`tutorialAllows` in `native/main.ts`): 1 tap the Field Kit, 2 merge a pair, 3 deliver to a request, 4 clear a cobweb. Each step shows in the lesson panel (the Requests rail when wide, a banner above the board when compact) and is announced; any other action plays the invalid cue and repeats the step text. Journey stage 1 ("First Shelf") is a 5×5 board with one chain and two tier-1 requests, so a player who skips Learn still meets only tap, merge and deliver. Every setup screen states board size, mechanics in play, request count, expected minutes, seed, move limit if any and whether the round is ranked before the player commits.
+**First 60 seconds.** The title screen shows the key art, one big Play button and three cards (Daily Cabinet, Journey, Curator Profile). Play opens the mode grid where Learn is first. On a first visit, Journey stage 1 shows the tap → merge → deliver line above the board, and stages 6 and 7 explain crates and cobwebs. Learn runs four lessons that each introduce one rule and gate input until the player performs it (`tutorialAllows` in `native/main.ts`): 1 tap the Field Kit, 2 merge a pair, 3 deliver to a request, 4 clear a cobweb. Each step shows in the lesson panel (the Requests rail when wide, a banner above the board when compact) and is announced; any other action plays the invalid cue and repeats the step text. Journey stage 1 ("First Shelf") is a 5×5 board with one chain and two tier-1 requests, so a player who skips Learn still meets only tap, merge and deliver. Every setup screen states board size, mechanics in play, request count, expected minutes, seed, move limit if any and whether the round is ranked before the player commits.
 
 **Session shape.** Setup → 3-beat Ready/Set/Go countdown (skipped under reduced motion) → play until every request card is complete or the board locks → results with a component breakdown, achievements and Next stage / Retry / Home. Journey stages unlock sequentially; completed ones stay replayable for a better score.
 
@@ -94,15 +94,17 @@ Rejected commands do not enter the log; `GameSession.dispatch` calls `noteInvali
 
 | Component | Rule | Owner |
 |---|---|---|
-| merge | `10 × resulting tier` | `applyMerge` |
-| discovery | `25 × (tier+1)` the first time this round a chain reaches that tier (initial pieces count silently) | `noteDiscovery` |
+| merge | `10 × resulting tier`; ranked cabinets stop counting at what their requests need (`mergeBudget`) | `applyMerge` |
+| discovery | `25 × (tier+1)` the first time this round a chain reaches that tier (initial pieces count silently); ranked cabinets pay only up to the highest requested tier of each requested chain (`discoveryCap`) | `noteDiscovery` |
 | request | `5 × (tier+1)` per delivered piece, plus `150 + Σ 20 × tier × count` when a card completes | `applyDeliver` |
-| bonus | `5 × unused actions` on a win when a move limit exists | `checkTerminal` |
+| bonus | on a win: `5 × unused actions` with a move limit; otherwise, in ranked cabinets, `10 × (ceil(1.5 × parActions) − actions)` when positive | `checkTerminal` |
 | time bonus | `min(500, 2 × (par − elapsed))` if under par on a win; results only, not in the replay hash | `timeBonus`, `GameSession.results` |
 
 `totalScore = merge + discovery + request + bonus + penalty` (penalty is always 0 today).
 
-**Worked example (Journey stage 1, as played by the e2e test):** two requests each need one Surveyor's Pick (tools tier 1). Tap ×2 → first tier-0 spawn discovers tier 0 (+25). Merge → tier 1: +10 merge, +50 discovery. Deliver: +10, card completes: +150 + 20×1×1 = +170. Repeat tap, tap, merge, deliver for the second card: +10 merge (no new discovery), +180 request. Components: Merges 20, Discoveries 75, Requests 360 = 455 after 8 actions; finishing in 5 s against a 26 s par adds a 42-point time bonus → 497.
+**Worked example (Journey stage 1, as played by the e2e test):** two requests each need one Surveyor's Pick (tools tier 1). Tap ×2 → first tier-0 spawn discovers tier 0 (+25). Merge → tier 1: +10 merge, +50 discovery. Deliver: +10, card completes: +150 + 20×1×1 = +170. Repeat tap, tap, merge, deliver for the second card: +10 merge (no new discovery), +180 request, and the action bonus 10 × (12 − 8) = 40. Components: Merges 20, Discoveries 75, Requests 360, Move bonus 40 = 495 after 8 actions; finishing in 5 s against a 26 s par adds a 42-point time bonus → 537.
+
+**Stars.** `parActions` is the fewest actions the requests need. A win earns three stars at or under it, two within 125 %, else one. The target shows during play (status rail, or under the request strip), on the results and beside each restored Journey stage.
 
 ### Terminal states (`checkTerminal`, run after every accepted command)
 
@@ -126,13 +128,23 @@ Undo (`GameSession.undo`) pops a serialized pre-command state; allowed only when
 | Learn | 4 authored lessons (`tutorialLevels`), 4×4/5×5, tools chain only | yes | no | atelier |
 | Journey | 40 stages (`journeyLevel(i)`), 8 per theme, stage 8 of each wing is a mastery stage with a move limit | no | yes (local best per stage) | theme by wing |
 | Daily | `dailyLevel(date)`: one seed per UTC day from the platform's clock | no | yes; posts to the high-score board | random theme |
+| Fortnight Cabinet | A new seeded cabinet every 14 days at midnight UTC. Coastal Finds and Night Sky alternate, with a local best for each period. A paused board can still be finished after the rotation. | no | no | theme follows the chain |
 | Practice | easy / medium / hard (`PRACTICE_DIFFICULTIES`), fresh seed each time | yes | no | theme by hash of difficulty |
 | Challenge | Frugal Hands (move limit 1.3× minimum), Brisk Catalog (par-clock chase, observatory), Crowded Shelves (5×5, 6 crates, 3 cobweb pairs, ember) | no | yes; posts to the high-score board | fixed |
+| Three-alike challenge | Two fixed cabinets that promote only when three curiosities of the same chain and tier are available | no | no | fixed |
+| Sealed Drawers challenge | Discovering a higher tier earns a credit. Tap a sealed drawer to spend a credit and add a cell to the cabinet. Both drawers are needed to make the requested compass. | no | no | fixed |
+
+The Curator Profile keeps two resident side requests and one visitor request that changes at midnight UTC. An unranked cabinet accepts a side request when its chain is present and no main request asks for the same item. Completing a side request saves it immediately and sets an undo checkpoint.
+
+In a three-alike cabinet, choose a piece and its destination. The game takes the first other free matching piece in row order and creates the higher-tier curiosity at the destination. If only two match, both stay in place. The mode shows the three-piece rule in setup and hints.
+| Hidden panel | Three authored 4×4 compartments with cobwebbed curiosities and collectible statues | no | no | atelier, conservatory, tidepool |
 | Score Chase | Today's daily board (this device); copy today's seed; play another day's cabinet by its date (unranked, records nothing) | — | — | — |
 
-**Journey curve** (all from `journeyLevel`): board 5×5 for stages 1–8, 6×6 for 9–24, 7×7 for 25–40. Chains 1 (stages 1–6), 2 (7–14), 3 (15+), ordered per theme so each wing leads with a different chain. Crates from stage 6, rising to 6 by stage 33. Cobweb pairs from stage 7, up to 4 by stage 28. Request tiers 1–2 early, minimum tier 2 from stage 15, maximum tier 5 from stage 25 (mastery stages add +1 earlier). Two-need requests from stage 21, double counts from stage 29. Mastery stages get one extra request and `moveLimit = ceil(1.45 × minimum actions)`. Par seconds are always `ceil(3.2 × minimum actions)` where a tier-t piece costs `2^(t+1) − 1` actions plus one delivery (`minActionsForNeeds`).
+**Journey curve** (all from `journeyLevel`): board 5×5 for stages 1–8, 6×6 for 9–24, 7×7 for 25–40. Chains 1 (stages 1–2), 2 (3–14), 3 (15+). Stages 3–12 end on their hardest item and ask for something new on each earlier card where they can; stages 4–10 have a third request. A card never lists the same item twice. Chains are ordered per theme so each wing leads with a different chain. Crates from stage 6, rising to 6 by stage 33. Cobweb pairs from stage 7, up to 4 by stage 28. Request tiers 1–2 early, minimum tier 2 from stage 15, maximum tier 5 from stage 25 (mastery stages add +1 earlier). Two-need requests from stage 21, double counts from stage 29. Mastery stages get one extra request and `moveLimit = ceil(1.45 × minimum actions)`. Par seconds are always `ceil(3.2 × minimum actions)` where a tier-t piece costs `2^(t+1) − 1` actions plus one delivery (`minActionsForNeeds`).
 
 **Daily**: 6–7 cells square, 3 of the 4 chains, 2–4 crates, 1–3 cobweb pairs, 4 requests of 1–2 needs up to tier 3–4. The UTC day comes from the platform's clock (`serverNow`), else the device's clock offline. A day's first win is stored in `save.dailies[date]` and added to the local board; later wins update the local best only.
+
+**Hidden panel**: restoring First Shelf exposes the panel on the results and title screens. Restoring each compartment opens the next. Clearing the cobweb covering a statue records it in the Codex immediately. Statues and completed compartments join across cloud saves.
 
 **Unlocks**: journey stages unlock strictly in order; the diorama's eight pedestal props appear at `round(8 × completed/40)`. The Codex modal shows the highest tier ever created per chain (`save.codex`). Six achievements (`persist.js ACHIEVEMENTS`): First Restoration, Deep Discovery (tier-5 item), Web Clearer (10 cobwebs), Steady Hands (3 daily days), Mastery Archivist (all 5 mastery stages), Grand Curator (all 40).
 
@@ -150,6 +162,8 @@ Actions (`starhermit.txt`; players rebind keys and pads in the runtime's Options
 | Hint (`hint`) | H | X (West) | Hint button |
 | Reset camera (`camera`) | C | right stick press | Reset camera button |
 
+A request is delivered in one tap: its card (rail) or chip (compact strip) hands over the selected matching piece, else the first matching one. Tapping one that cannot be filled yet shows its recipe (Field Kit and the item chain with tier pips) along the top of the board and lights the kit and the pieces on the way. Tapping a piece of another kind or tier moves the selection to it (outside lessons). Drags work on both boards.
+
 On the board: tap a Field Kit to produce an item; select a piece, then tap an identical piece to merge or an empty cell to move; with a piece selected, a request card's "Deliver selected piece" delivers it. On the 3D board a drag of a free piece past 12 px selects it and drops it on a piece (merge), an empty cell (move) or a request card (deliver); the green ring follows the cell under the finger. Keyboard and pad players move a focus ring (green) over the cells; Enter acts on the focused cell as a tap would. With the 2D board on, every cell is a button widget (Tab and arrows reach them; Enter or a tap activates). On compact layouts a press on the board closes an open drawer. Escape on the modes, journey and set-up screens goes back. F1 opens the runtime's menu.
 
 **Input locking**: after any accepted command input is locked for 260 ms (the non-interruptible resolution phase); the results open 700 ms after a terminal event; both count the runtime's fixed steps. Duplicate command ids are rejected idempotently in `GameSession.dispatch`.
@@ -161,13 +175,16 @@ On the board: tap a Field Kit to produce an item; select a piece, then tap an id
 `title ⇄ modes ⇄ {journey | setup} → play ⇄ pause dialog → results → (title | next stage | retry)`. Each screen focuses its main control a frame after it opens (Play, the first mode, stage 1, Start or the first list card, Retry). Dialogs (pause, Codex, How to play, Curator Profile, Settings, the erase check) are modal; Settings and Help opened from the pause dialog return to it, the erase check to Settings; Escape closes the top one (never on the frame that opened it). A hidden window pauses the round and stores its snapshot; "Resume paused board" shows on the title while a snapshot exists.
 
 - **Top bar**: compass and "Discovery Merge", the status line ("Local play — fully playable" as a guest, else "Playing as <name> · progress synced / saving… / cloud sync unavailable"), Help, Codex, Settings. Below 560 px (or when it does not fit) the buttons and the status go to their own rows.
-- **Title**: key art (cover-fitted, at most 42 % of the height and leaving room for the menu; panel colour while it loads), tagline, Play, Daily Cabinet / Journey / Curator Profile cards (they wrap), Sign in with StarHermit (guests) and Invite a friend (signed in), Resume paused board.
+- **Title**: key art (cover-fitted, at most 42 % of the height and leaving room for the menu; panel colour while it loads), tagline, Play, Next stage: <name> (once a Journey stage is restored), Daily Cabinet / Journey / Curator Profile cards (they wrap), Sign in with StarHermit (guests) and Invite a friend (signed in), Resume paused board.
 - **Modes**: six cards in an auto-fill grid (min 240 px) with one-line rule summaries and ranked flags; Back.
 - **Journey**: five theme groups of eight stage buttons (min 136 px); locked stages disabled; names announce stage, best, locked and mastery.
 - **Set-up**: level name, rules summary, the ⏱ minutes / 👤 players / 🎲 seed / 🎯 action-limit marks (emoji icons), Ranked/Unranked badge, the daily note, Start. Also hosts the Learn, Practice and Challenge lists and Score Chase (this device's daily table, Copy today's challenge seed, and a Shared seed date field with Play seed: another day's cabinet, unranked).
 - **Play**, wide (≥ 1024 px, not short landscape): left rail Requests + lesson panel (240–304 px), the board between, right rail score / actions / timer / Pause / Undo / Hint / Reset camera (208–256 px); Left-handed layout swaps the rails. Compact: the board fills the window above the thumb tray (Pause, Undo, Hint, Requests, Score; reversed when left-handed, wrapping on phones); Requests and Score open drawers over the board (≤ 320 px); a lesson's step and its Finish lesson button sit in a banner above the board. The 3D board is framed into the playfield (`setViewOffset`); the page colour paints around it.
+- **Request strip** (compact): the open requests stay above the board as chips with icons, names and progress, ready ones outlined with a tick; below them the action count, limit and star target. A delivered item flies from its cell to its request (not under reduced motion).
+- **2D board**: cells up to 86 px; a Field Kit is a gear with its product in the corner and a chain-coloured bar.
+- **Challenge cards** show the saved best score and its actions (`save.challenges`, merged across devices by the better score).
 - **Countdown**: Ready, Set, Go! (0.48 s each) over the board; skipped with reduced motion.
-- **Results**: headline (won green / lost red), illustration (`cabinet-restored.webp` / `cabinet-locked.webp`, sized to the room), breakdown, actions / invalid / elapsed / par / seed line, achievement lines, leaderboard line; Retry, Next stage (journey wins) and Home in a footer pinned to the bottom.
+- **Results** (centred): headline (won green / lost red); a won Journey stage shows its wing's shelf holding each restored stage's top item, the newest dropping into place, other rounds the illustration (`cabinet-restored.webp` / `cabinet-locked.webp`); stars, personal best, requests done on a loss; breakdown, actions / invalid (when any) / elapsed / par / seed line, achievement lines, leaderboard line; Next stage (journey wins, focused), Retry and Home in a footer pinned to the bottom. The Codex fills as discoveries happen.
 
 Must never be cut off: the Play button, the deliver buttons, the tray, the countdown, the results buttons. Pages taller than the window scroll; dialogs scroll their body and keep their buttons below it. Toasts (2.6 s, at most three) sit bottom-centre, above the tray in a round.
 
@@ -179,7 +196,7 @@ Must never be cut off: the Play button, the deliver buttons, the tray, the count
 
 **Shape language**: rounded felt cells in alternating tones on a walnut base; pieces are low rounded slabs carrying a chain-coloured label tile with the tier glyph and 1–6 pips; generators are brass-ringed cylinders with a slowly spinning torus; crates are dark banded boxes; cobwebs a translucent radial web decal. Selection is a gold ground ring, drag target green, hint blue and pulsing. Key art and illustrations are painterly lamp-lit miniatures in the same amber/walnut/cream palette.
 
-**Graphics.** ACES tone mapping (exposure 1.18), a key directional light with an orthographic shadow box fitted to the tray and prop ring, and a hemisphere fill (the browser build's three r160 intensities). At the detailed tiers the tray is walnut-grained with a brass inlay rim, cells are speckled felt on rounded slabs, pieces are rounded clear-coated slabs, generators gain a softly pulsing glowing gem band and an idle bob, crates show planks and metal bands, the back wall shows panelling, and a hanging brass lantern adds a warm flickering point light. Image-based lighting (`RoomEnvironment` through `PMREMGenerator`) gives the materials restrained reflections. Post-processing is the renderer's: ambient occlusion, bloom (threshold 0.92, so only the gem bands, lantern glass and bright highlights bloom), the colour grade with vignette in display space, and FXAA/SMAA/MSAA. Dust motes drift through the lamplight on the higher tiers. Ambient motion stops under the runtime's reduced-motion option.
+**Graphics.** StarHermit Options provides the Auto and Custom modes. The runtime manages browser GPU timing, adaptive resolution and the device graphics budget. The cabinet uses ACES tone mapping (exposure 1.18), a key directional light with an orthographic shadow box fitted to the tray and prop ring, and a hemisphere fill (the browser build's three r160 intensities). At the detailed tiers the tray is walnut-grained with a brass inlay rim, cells are speckled felt on rounded slabs, pieces are rounded clear-coated slabs, generators gain a softly pulsing glowing gem band and an idle bob, crates show planks and metal bands, the back wall shows panelling, and a hanging brass lantern adds a warm flickering point light. Image-based lighting (`RoomEnvironment` through `PMREMGenerator`) gives the materials restrained reflections. Post-processing is the renderer's: ambient occlusion, bloom (threshold 0.92, so only the gem bands, lantern glass and bright highlights bloom), the colour grade with vignette in display space, and FXAA/SMAA/MSAA. Dust motes drift through the lamplight on the higher tiers. Ambient motion stops under the runtime's reduced-motion option.
 
 **Graphics levels.** The runtime's Options choose the graphics level (Auto from the device, or a level), the render scale, adaptive resolution, the frame-rate limit and readout; `native/quality.ts` takes the engine-owned effects from the level (`levelSettings()`: shadows and the key light's map size, AO resolution and samples, bloom resolution, grade, anti-aliasing, the textures' anisotropy) and maps the runtime's quality tier (`frame().quality`) to the old preset's art and budget; the level's particle budget over the tier's anchor (×2 a level) scales sparks and motes up to 4× (capped at the pools). The table shows the anchor levels (quantum, molecular, terrestrial, galactic); the levels between take their own effects (e.g. atomic FXAA and the grade, planetary and stellar 4096² shadows). The old per-effect overrides are not offered. Changing the level rebuilds the tray, diorama and item meshes when the asset variants differ. Gameplay is identical at every level.
 
@@ -247,12 +264,11 @@ The game is an engine script game; all platform access goes through the runtime 
 - **Save**: persist.js's checksummed document is the game's save (`saves`, schema 1) on the device and in the account's cloud slot. A conflict between two devices merges both with `mergeSaves` (better journey score per stage, daily completion OR and higher score, union of streak days and lessons, max codex tier and lifetime stats, earliest achievement unlock, de-duplicated device daily board). When the account's copy replaces the device's it is merged in. **Migration**: the browser build's slot (`game:<slug>`, the JS SDK's `saveJSON` of the same document) shows as foreign; it is parsed (`parseSave`), merged with the device's progress and saved over once (`replaceForeign`). Guests' old browser `localStorage` progress cannot migrate.
 - **Options**: the game's options (above) are `settings` keys (synced with the account). Their first values come from the browser build's account settings (its mirrored save settings, read through `settings.legacy`) or, failing those, from the save document's `settings`; then the old keys (the save-settings keys, `graphics`, `quality`, `ui.language`, `audio.options`, `graphics.gpu.*`) are removed.
 - **Clock**: the daily cabinet's date is the platform's clock (`serverNow`), else the device's UTC date when offline.
-- **Leaderboard**: signed in, every finished Journey, Daily or Challenge round posts its total through `score-script.js` (`leaderboards.submitScore`; the script range-checks it, 0–100,000, and posts it to the `high-score` board, higher is better); the results show "Leaderboard rank: #N" (or posted / not posted). Learn, Practice and shared seeds post nothing; guests post nothing and show no line.
+- Signed-in Journey, Daily, and ranked Challenge rounds post through `score-script.js`. The script accepts totals from 0 to 100,000 and posts them to `high-score`, where higher totals rank first. Results show the rank or submission status. Three-alike challenges, Learn, Practice, shared seeds, and guest rounds omit submission.
 - **Invite link**: signed in, the title shows "Invite a friend": copies the platform invite link (shown in a toast if copying is blocked).
+- **Cabinet visits** use private two-seat platform rooms. A persistent game session stores the trays and applies gifts to both trays together in the server script.
 - **Controls**: the `control.*` / `engine.gamepad.*` actions above; rebinding is the runtime's.
 - **Report a problem, crash reports, sound and frame-rate options, language, graphics**: the runtime's own.
-
-Not used: platform achievements (achievements are local), multiplayer sessions, matchmaking, rooms, chat, replays, voice.
 
 ## 13. Technical architecture
 
@@ -269,6 +285,8 @@ Not used: platform achievements (achievements are local), multiplayer sessions, 
 - `npm run test:unit` (node --test): `rules.test.mjs` (spawn determinism, charges, merge/mismatch/max-tier, cobweb and move rules, delivery and win, move-limit and no-legal-moves losses, serialization, replay hashes, scoring, time bonus, malformed-command fuzz, `validateLevel` on every stage, greedy winnability), `save.test.mjs` (the browser build's cloud document parses, `mergeSaves` keeps the better side and seals again, the injectable session clock), `i18n.test.mjs` (every `T`/`N` key in `src/` and `native/` and every content string exists in all locales with the same placeholders; no stale keys).
 - `npm run test:native` (`tests/native.mjs`): the web index matches the files, `tsc` (no `skipLibCheck`), `starhermit check .` with no warnings, and every `tests/native/*.play` as a signed-out render check driving the real UI: `journey-stages.play` (generated by `tools/gen-plays.mjs`: stage 1 played by keys to "Cabinet restored!", deliveries through the Requests drawer, Next stage plays stage 2, Home shows 2 / 40), `learn-lesson.play` (Lesson 1 by keys, Finish lesson, results), `practice-board2d.play` (Settings → Use 2D board, a Practice board by clicks: Field Kit, Undo, Hint, Escape pauses, Leave round, Resume paused board restores it), `screens.play` (Help, Codex, Profile, the Daily set-up, Score Chase, a Challenge round with a touch on a cell target, Pause → Help → Resume, the Score drawer).
 - `npm run test:browser` (`tools/browser-play.mjs`): the packaged loader in Chrome on the GPU at desktop 1366×768, phone 390×844 (DPR 3) and phone landscape 844×390 — Play, Learn, Lesson 1, the Field Kit tapped twice (keys on desktop, taps on the phones) — failing on console errors or warnings or the runtime's error screen.
+
+`tests/playtest/` holds exploratory playtest scripts on the shared harness `lib.mjs` (not part of `npm test`).
 
 QA bar: no console errors or warnings; no text or control clipped at 1366×768, 960×540, 390×844 or 844×390; every feature reachable by visible UI.
 
@@ -312,24 +330,40 @@ QA bar: no console errors or warnings; no text or control clipped at 1366×768, 
 
 ### Regional interface languages
 
-The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-SG`, `en-HK`, `en-BQ`, `es-CO`, `de-IT`, `fr-IT`, `es-CL`, `es-AR`, `es-EC`, `de-BR`. These reuse the corresponding existing translations in their language family. The runtime can resolve the exact regional tag. Language selection is available from the game’s Options panel or F2 and is saved per player in `ui.language`. Changes apply during play. Additional national, regional and indigenous language packs are only shipped once every English message has a translation with intact placeholders and markup. Complete additional language tables: `ja-JP`, `nl-BE`, `zh-SG`, `ms-SG`, `ta-SG`, `zh-HK`, `yue-HK`, `nl-NL`, `fi-FI`, `sv-FI`, `et-EE`, `id-ID`, `vi-VN`, `ru-FI`, `ru-EE`, `su-ID`, `da-DE`, `lb-BE`, `co-FR`, `eu-FR`, `ca-FR`, `oc-FR`, `sl-IT`, `fur-IT`, `ca-IT`, `oc-IT`, `ca-ES`, `eu-ES`, `gl-ES`, `bew-ID`, `km-VN`.
+The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-SG`, `en-HK`, `en-BQ`, `es-CO`, `de-IT`, `fr-IT`, `es-CL`, `es-AR`, `es-EC`, `de-BR`. These reuse the corresponding existing translations in their language family. The runtime can resolve the exact regional tag. Language selection is available from Settings → Language or F2 and is saved per player in `ui.language`. Changes apply during play. Additional national, regional and indigenous language packs are only shipped once every English message has a translation with intact placeholders and markup. Complete additional language tables: `ja-JP`, `nl-BE`, `zh-SG`, `ms-SG`, `ta-SG`, `zh-HK`, `yue-HK`, `nl-NL`, `fi-FI`, `sv-FI`, `et-EE`, `id-ID`, `vi-VN`, `ru-FI`, `ru-EE`, `su-ID`, `da-DE`, `lb-BE`, `co-FR`, `eu-FR`, `ca-FR`, `oc-FR`, `sl-IT`, `fur-IT`, `ca-IT`, `oc-IT`, `ca-ES`, `eu-ES`, `gl-ES`, `bew-ID`, `km-VN`.
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.59.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.59.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
-Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
+Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. The runtime now translates reduced native shader stages when a frame needs them.
 
-**Frame rate (host API 1.55 `setTargetFps`).** The game caps itself at 30 frames a second on the title (its page covers the window and the cabinet does not draw there) and, under a finger (`primaryPointer() === "coarse"`), on the phone graphics levels (`levelIndex` ≤ 3), where even 33 ms frames replace uneven ones; elsewhere there is no game cap. The round clock stays 60 fixed steps a second whatever the frame rate. The engine sets the cap aside while its menus are open, and the player's Frame rate limit still applies.
+**Frame rate.** The game caps itself at 30 frames a second on the title (its page covers the window and the cabinet does not draw there) and, under a finger (`primaryPointer() === "coarse"`), on the phone graphics levels (`levelIndex` ≤ 3), where even 33 ms frames replace uneven ones; elsewhere there is no game cap. The round clock stays 60 fixed steps a second whatever the frame rate. The engine sets the cap aside while its menus are open, and the player's Frame rate limit still applies.
 
-**Still scenery (host API 1.55).** The tray (its base, brass rim and cells, as one group), the cabinet floor and back wall, and the restoration pedestals are `movable = false`, so the renderer caches them in shadow maps from the first frame and the scene's sync skips their transforms. Items, the turning artefacts on the pedestals, the swaying lantern, the rings, motes and sparks stay movable.
+**Still scenery.** The tray (its base, brass rim and cells, as one group), the cabinet floor and back wall, and the restoration pedestals are `movable = false`, so the renderer caches them in shadow maps from the first frame and the scene's sync skips their transforms. Items, the turning artefacts on the pedestals, the swaying lantern, the rings, motes and sparks stay movable.
 
 Higher graphics tiers use native per-object motion blur for moving pieces and effects. Camera motion stays sharp, lower tiers omit the effect, and the runtime's Motion blur and Reduce motion preferences remain authoritative.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Slow mobile devices use the engine’s per-GPU throughput calibration. WebGPU Auto uses GPU timings where available. On untimed backends, Auto keeps the render scale when lowering it fails to improve frame delivery.
+
+## Furnishings
+
+Completing the first Journey board opens Furnishings from the title. Eight exhibits unlock as Journey restoration progresses. Three upgrade as more stages are restored and keep their placement. Pick an exhibit and touch a point on the gallery floor, or focus the floor and use the arrow keys or D-pad. The next board shows the restored gallery behind the tray. Placements persist in local and cloud saves, with the latest edit applied per exhibit.
+
+## Apprentice Cabinet
+
+This unranked challenge starts with two apprentices. Their Collect buttons assign reachable, completed curiosities from the tray. The apprentices walk around crates, carry the curiosities home, and deliver them to the request. They return any now-unneeded curiosity to its reserved cell. Merge idle apprentices to reach a farther shelf with the combined apprentice. The route and carried piece survive pausing and resuming, and each successful delivery counts as one action.
+
+## Expanded Catalog
+
+The five catalog workshops add 30 collection families with six objects each. Each family has a commission, a two-family workshop and a deeper exhibition, adding 90 boards to the original 40-stage Journey. The first board in each wing is open from Play. Restorations unlock the next board in that wing, retain a personal best and add discovered objects to the Codex. The catalog has its own progress record, merges best results across devices, and uses unranked scoring.
+
+## Cabinet visits
+
+Signed-in players can create a private visit, share its join code, and explore each other's visit cabinets. Each participant can merge items in their own tray and leave one crafted curiosity in an open square on the other tray. Both players see the same transfer. A full receiving tray keeps the selected item with its owner. An active visit can be reopened from the list; either member can end it. Visit trays are separate from ranked play and the local Journey save.

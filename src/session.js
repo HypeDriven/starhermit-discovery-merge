@@ -60,7 +60,10 @@ export class GameSession {
   // idempotently; invalid actions are counted but never corrupt the log.
   dispatch(cmd, commandId = null) {
     if (this.finished) return { ok: false, error: 'not-active', events: [] };
-    const id = commandId || `c${++cmdSeq}`;
+    let id = commandId;
+    if (id == null) {
+      do { id = `c${++cmdSeq}`; } while (this.seenCommandIds.has(id));
+    }
     if (this.seenCommandIds.has(id)) {
       return { ok: false, error: 'duplicate', duplicate: true, events: [] };
     }
@@ -72,8 +75,11 @@ export class GameSession {
       this.opts.onEvents?.(r.events, this.state);
       return r;
     }
-    this.undoStack.push(serialize(this.state));
-    if (this.undoStack.length > 200) this.undoStack.shift();
+    if (r.events.some((event) => event.type === 'side-complete')) this.undoStack.length = 0;
+    else {
+      this.undoStack.push(serialize(this.state));
+      if (this.undoStack.length > 200) this.undoStack.shift();
+    }
     this.state = r.state;
     this.log.push({ id, cmd, hash: stateHash(this.state) });
     this.opts.onEvents?.(r.events, this.state);
@@ -99,7 +105,9 @@ export class GameSession {
 
   hint() {
     const la = legalActions(this.state);
-    if (la.delivers.length) return { kind: 'deliver', ...la.delivers[0] };
+    const delivery = la.delivers.find((item) => !item.side) ?? la.delivers[0];
+    if (delivery) return { kind: 'deliver', ...delivery };
+    if (la.unlocks?.length) return { kind: 'drawer', ...la.unlocks[0] };
     if (la.merges.length) {
       const m = la.merges.reduce((a, b) => (b.tier > a.tier ? b : a));
       return { kind: 'merge', ...m };
@@ -150,6 +158,7 @@ export class GameSession {
       total: totalScore(this.state) + tBonus,
       movesUsed: this.state.movesUsed,
       moveLimit: this.state.moveLimit,
+      parActions: this.state.parActions ?? null,
       invalidActions: this.state.stats.invalid,
       elapsedSeconds: elapsed,
       parSeconds: this.level.parSeconds,

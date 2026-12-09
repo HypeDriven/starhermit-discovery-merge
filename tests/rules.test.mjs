@@ -5,12 +5,86 @@ import assert from 'node:assert/strict';
 import {
   createGame, applyCommand, legalActions, serialize, deserialize, stateHash,
   replay, totalScore, timeBonus, INVALID, TERMINAL, cloneState,
+  canSendApprentice, freeCells,
 } from '../src/engine/rules.js';
 import { createRng, rngInt } from '../src/engine/rng.js';
 import {
-  journeyLevel, JOURNEY_COUNT, dailyLevel, practiceLevel, challengeLevel,
-  tutorialLevels, validateLevel, CHAINS, chainTierCount,
+  catalogLevel, journeyLevel, JOURNEY_COUNT, dailyLevel, fortnightLevel, fortnightWindow, practiceLevel, challengeLevel,
+  tutorialLevels, validateLevel, CHAINS, chainTierCount, hiddenLevel, HIDDEN_BOARDS, sideOffers, sideOffersForLevel,
 } from '../src/content.js';
+import { CATALOG_CHAINS, CATALOG_COUNT } from '../src/catalog.js';
+
+test('the expanded catalog offers 180 new items across 90 independent commissions', () => {
+  const levels = Array.from({ length: CATALOG_COUNT }, (_, index) => catalogLevel(index));
+  assert.equal(levels.length, 90);
+  const items = Object.values(CATALOG_CHAINS).flatMap((chain) => chain.tiers.map(({ name }) => name));
+  assert.equal(new Set(items).size, 180);
+  assert.equal(Object.values(CATALOG_CHAINS).reduce((n, c) => n + c.tiers.length, 0), 180);
+  assert.equal(new Set(levels.map(({ id }) => id)).size, levels.length);
+  assert.equal(new Set(levels.map(({ theme }) => theme)).size, 5);
+  for (const level of levels) {
+    assert.equal(level.ranked, false);
+    assert.deepEqual(validateLevel(level).errors, [], level.id);
+    assert.ok(level.requests.every((req) => req.needs.every((need) => need.chain in CATALOG_CHAINS)));
+  }
+  assert.throws(() => catalogLevel(-1), RangeError);
+  assert.throws(() => catalogLevel(1.25), RangeError);
+  assert.throws(() => catalogLevel(CATALOG_COUNT), RangeError);
+});
+
+test('apprentices walk, carry and deliver; fusion reaches across the cabinet', () => {
+  const level = challengeLevel('apprentice-cabinet');
+  assert.equal(validateLevel(level).ok, true);
+  assert.equal(createGame({ ...level, ranked: true }).apprentices, undefined);
+  const commands = [];
+  let state = createGame(level);
+  const act = (type, request) => {
+    const cmd = request ? { type, request } : { type };
+    const result = applyCommand(state, cmd);
+    assert.equal(result.ok, true, result.error);
+    commands.push(cmd);
+    state = result.state;
+  };
+  assert.equal(canSendApprentice(state, 'r1'), true);
+  assert.equal(canSendApprentice(state, 'r2'), false);
+  act('apprentice-send', 'r1');
+  assert.equal(applyCommand(state, { type: 'apprentice-fuse' }).ok, false);
+  act('apprentice-step');
+  assert.equal(state.apprentices[0].cell, 1);
+  act('apprentice-step');
+  act('apprentice-step');
+  assert.equal(state.apprentices[0].job.carried.tier, 1);
+  assert.equal(state.cells[2], null);
+  assert.equal(freeCells(state).includes(2), false);
+  assert.equal(applyCommand(state, { type: 'move', from: 19, to: 2 }).ok, false);
+  while (state.apprentices[0].job) act('apprentice-step');
+  assert.equal(state.requests[0].done, true);
+  assert.equal(freeCells(state).includes(2), true);
+  act('apprentice-fuse');
+  assert.equal(state.apprentices[0].rank, 2);
+  assert.equal(canSendApprentice(state, 'r2'), true);
+  act('apprentice-send', 'r2');
+  const path = state.apprentices[0].job.path;
+  assert.ok(path.length > 3);
+  assert.ok(path.every((cell) => state.cells[cell]?.kind !== 'crate'));
+  state = deserialize(serialize(state));
+  while (state.apprentices[0].job) act('apprentice-step');
+  assert.equal(state.status, 'won');
+  assert.equal(state.movesUsed, 2);
+  assert.equal(replay(level, commands).finalHash, stateHash(state));
+});
+
+test('a redundant apprentice delivery returns its item to the reserved square', () => {
+  const level = challengeLevel('apprentice-cabinet');
+  level.pieces.push({ cell: 3, chain: 'tools', tier: 1 });
+  let state = createGame(level);
+  state = applyCommand(state, { type: 'apprentice-send', request: 'r1' }).state;
+  for (let i = 0; i < 3; i++) state = applyCommand(state, { type: 'apprentice-step' }).state;
+  state = applyCommand(state, { type: 'deliver', cell: 3, request: 'r1' }).state;
+  while (state.apprentices[0].job) state = applyCommand(state, { type: 'apprentice-step' }).state;
+  assert.equal(state.cells[2].tier, 1);
+  assert.equal(state.stats.delivers, 1);
+});
 
 function tinyLevel(overrides = {}) {
   return {
@@ -23,6 +97,107 @@ function tinyLevel(overrides = {}) {
     ...overrides,
   };
 }
+
+test('three-alike challenge refuses an isolated pair and consumes three matching pieces', () => {
+  const level = challengeLevel('three-brushes');
+  const start = createGame(level);
+  const merge = { type: 'merge', from: 4, to: 5 };
+  assert.equal(legalActions(start).merges.length, 0);
+  assert.equal(applyCommand(start, merge).error, INVALID.NEED_THIRD);
+  const tap = { type: 'tap', cell: 0 };
+  const spawned = applyCommand(start, tap);
+  assert.equal(spawned.ok, true);
+  const third = spawned.events[0].cell;
+  const joined = applyCommand(spawned.state, merge);
+  assert.equal(joined.ok, true);
+  assert.equal(joined.state.cells[4], null);
+  assert.equal(joined.state.cells[third], null);
+  assert.equal(joined.state.cells[5].tier, 1);
+  assert.equal(joined.events[0].third, third);
+  assert.equal(joined.state.movesUsed, 2);
+  const deliver = { type: 'deliver', cell: 5, request: 'r1' };
+  const won = applyCommand(joined.state, deliver);
+  assert.equal(won.state.status, 'won');
+  assert.equal(stateHash(replay(level, [tap, merge, deliver]).state), stateHash(won.state));
+});
+
+test('the second three-alike board has a two-tier solution and ordinary boards stay paired', () => {
+  const level = challengeLevel('three-picks');
+  assert.deepEqual(validateLevel(level), { ok: true, errors: [], minActions: 14 });
+  const first = applyCommand(createGame(level), { type: 'merge', from: 4, to: 5 });
+  const second = applyCommand(first.state, { type: 'merge', from: 5, to: 8 });
+  assert.equal(second.state.cells[8].tier, 2);
+  assert.equal(applyCommand(second.state, { type: 'deliver', cell: 8, request: 'r1' }).state.status, 'won');
+  const oldLevel = { ...challengeLevel('three-brushes') };
+  delete oldLevel.mergeCount;
+  const paired = createGame(oldLevel);
+  assert.equal('mergeCount' in paired, false);
+  assert.equal(applyCommand(paired, { type: 'merge', from: 4, to: 5 }).state.cells[5].tier, 1);
+});
+
+test('side offers keep resident requests, rotate their visitor, and exclude ranked or duplicate needs', () => {
+  const monday = sideOffers('2026-01-05');
+  const tuesday = sideOffers('2026-01-06');
+  assert.deepEqual(monday, sideOffers('2026-01-05'));
+  assert.deepEqual(monday.slice(1), tuesday.slice(1));
+  assert.notEqual(monday[0].id, tuesday[0].id);
+  const base = tinyLevel({ ranked: false });
+  assert.equal(sideOffersForLevel(base, '2026-01-05').some((item) => item.id === 'side-tools'), true);
+  assert.equal(sideOffersForLevel({ ...base, ranked: true }, '2026-01-05').length, 0);
+  const duplicate = { ...base, requests: [{ id: 'r1', needs: [{ chain: 'tools', tier: 3, count: 1 }] }] };
+  assert.equal(sideOffersForLevel(duplicate, '2026-01-05').some((item) => item.id === 'side-tools'), false);
+});
+
+test('a side delivery consumes one curiosity without advancing the main cabinet or claiming twice', () => {
+  const order = sideOffers('2026-01-05').find((item) => item.id === 'side-tools');
+  const level = tinyLevel({ sideOrders: [order], pieces: [{ cell: 3, chain: 'tools', tier: 3 }, { cell: 4, chain: 'tools', tier: 2 }] });
+  const start = createGame(level);
+  assert.equal(applyCommand(start, { type: 'deliver', cell: 4, request: order.id }).error, INVALID.NO_MATCHING_NEED);
+  const delivery = { type: 'deliver', cell: 3, request: order.id };
+  assert.equal(legalActions(start).delivers.some((option) => option.side && option.request === order.id), true);
+  const next = applyCommand(start, delivery);
+  assert.equal(next.ok, true);
+  assert.equal(next.state.cells[3], null);
+  assert.equal(next.state.sideOrders[0].done, true);
+  assert.deepEqual(next.state.requests, start.requests);
+  assert.deepEqual(next.state.score, start.score);
+  assert.equal(next.state.status, 'active');
+  assert.equal(legalActions(next.state).delivers.some((option) => option.side), false);
+  assert.equal(stateHash(replay(level, [delivery]).state), stateHash(next.state));
+});
+
+test('sealed drawers require earned discoveries, spend credits and make room for the final tier', () => {
+  const level = challengeLevel('sealed-drawers');
+  assert.deepEqual(validateLevel(level).errors, []);
+  const start = createGame(level);
+  const tap = (cell) => ({ type: 'tap', cell });
+  assert.equal(applyCommand(start, tap(1)).error, INVALID.DRAWER_COST);
+  assert.equal(applyCommand(start, tap(0)).error, INVALID.BOARD_FULL);
+  const first = applyCommand(start, { type: 'merge', from: 4, to: 5 });
+  assert.equal(first.state.drawerCredits, 1);
+  const opened = applyCommand(first.state, tap(1));
+  assert.equal(opened.state.cells[1], null);
+  assert.equal(opened.state.drawerCredits, 0);
+  assert.equal(applyCommand(opened.state, tap(2)).error, INVALID.DRAWER_COST);
+
+  let state = start;
+  const commands = [];
+  while (state.status === 'active' && commands.length < 30) {
+    const { delivers, merges, taps, unlocks } = legalActions(state);
+    const cmd = delivers[0] ? { type: 'deliver', ...delivers[0] }
+      : unlocks[0] ? tap(unlocks[0].cell)
+      : merges[0] ? { type: 'merge', ...merges[0] }
+      : tap(taps[0].cell);
+    const next = applyCommand(state, cmd);
+    assert.equal(next.ok, true);
+    commands.push(cmd);
+    state = next.state;
+  }
+  assert.equal(state.status, 'won');
+  assert.deepEqual([state.cells[1], state.cells[2]], [null, null]);
+  assert.equal(stateHash(replay(level, commands).state), stateHash(state));
+  assert.equal('drawerCredits' in createGame(journeyLevel(0)), false);
+});
 
 // --------------------------------------------------------------------------
 // Generator taps
@@ -354,7 +529,19 @@ test('journey level 1 is winnable by a greedy solver within sane bounds', () => 
   assert.equal(s.status, 'won', `ended ${s.status}/${s.terminalReason} after ${guard} actions`);
 });
 
-test('all journey levels + dailies are winnable by a greedy solver', () => {
+test('fortnight windows rotate at midnight UTC and stay out of the normal chain pools', () => {
+  assert.deepEqual(fortnightWindow('2026-01-01'), { from: '2026-01-01', next: '2026-01-15', chain: 'coast' });
+  assert.deepEqual(fortnightWindow('2026-01-15'), { from: '2026-01-15', next: '2026-01-29', chain: 'sky' });
+  assert.deepEqual(fortnightLevel('2026-01-01'), fortnightLevel('2026-01-14'));
+  assert.notEqual(fortnightLevel('2026-01-01').seed, fortnightLevel('2026-01-29').seed);
+  assert.equal(fortnightWindow('2025-12-31').chain, 'sky');
+  assert.throws(() => fortnightWindow('2026-02-30'), RangeError);
+  for (const level of [dailyLevel('2026-01-15'), journeyLevel(39), practiceLevel('hard', 52)]) {
+    assert.equal(Object.hasOwn(level.chains, 'coast') || Object.hasOwn(level.chains, 'sky'), false);
+  }
+});
+
+test('journey, catalog, daily, and fortnight boards are winnable by a greedy solver', () => {
   function solve(lvl, seed) {
     let s = createGame(lvl);
     const rng = createRng(seed);
@@ -385,9 +572,20 @@ test('all journey levels + dailies are winnable by a greedy solver', () => {
     const { s, stuck } = solve(lvl, 7);
     assert.equal(s.status, 'won', `journey ${i + 1} unsolved: ${s.status}/${s.terminalReason}${stuck ? ' (stuck)' : ''}`);
   }
+  for (let i = 0; i < CATALOG_COUNT; i++) {
+    const level = catalogLevel(i);
+    const { s } = solve(level, 19);
+    assert.equal(s.status, 'won', `${level.id} unsolved: ${s.status}/${s.terminalReason}`);
+  }
   for (const d of ['2026-08-19', '2026-01-01', '2027-12-31']) {
     const { s } = solve(dailyLevel(d), 13);
     assert.equal(s.status, 'won', `daily ${d} unsolved: ${s.status}/${s.terminalReason}`);
+  }
+  for (const date of ['2026-01-01', '2026-01-15', '2026-01-29']) {
+    const level = fortnightLevel(date);
+    assert.deepEqual(validateLevel(level).errors, []);
+    const { s } = solve(level, 13);
+    assert.equal(s.status, 'won', `fortnight ${date} ended ${s.status}/${s.terminalReason}`);
   }
 });
 
@@ -396,4 +594,56 @@ test('cloneState deep-copies without aliasing', () => {
   const c = cloneState(s);
   c.cells[3].tier = 99;
   assert.equal(s.cells[3].tier, 0);
+});
+
+test('hidden compartments are valid and the cobweb merge reveals exactly one statue', () => {
+  for (const board of HIDDEN_BOARDS) {
+    const level = hiddenLevel(board.id);
+    assert.deepEqual(validateLevel(level).errors, [], board.id);
+    let state = createGame(level);
+    const to = board.statue.cell;
+    assert.equal(state.cells[to].statue, board.statue.id);
+    assert.equal(applyCommand(state, { type: 'move', from: to, to: 1 }).error, INVALID.WEBBED);
+    const tier = state.cells[to].tier;
+    if (board.id === 'hollow-plinth') {
+      for (let i = 0; i < 2; i++) state = applyCommand(state, { type: 'tap', cell: 0 }).state;
+      for (const lowerTier of [0, 1]) {
+        const { from, to } = legalActions(state).merges.find((merge) => merge.tier === lowerTier);
+        state = applyCommand(state, { type: 'merge', from, to }).state;
+      }
+    }
+    const from = state.cells.findIndex((piece) => piece?.kind === 'piece' && piece.tier === tier && !piece.webbed);
+    const merge = applyCommand(state, { type: 'merge', from, to });
+    assert.deepEqual(merge.events.filter((event) => event.type === 'statue-found'), [{ type: 'statue-found', statue: board.statue.id }]);
+    assert.equal(merge.state.cells[to].statue, undefined);
+  }
+});
+
+test('ranked cabinets cannot farm points with spare merges and reward few actions', () => {
+  const level = journeyLevel(0);
+  const play = (spare) => {
+    let state = createGame(level);
+    const run = (cmd) => { const r = applyCommand(state, cmd); assert.ok(r.ok, r.error); state = r.state; };
+    const make = (tier) => {
+      const free = () => legalActions(state).merges.find((m) => m.tier === tier - 1);
+      while (!free()) {
+        const loose = legalActions(state).merges.find((m) => m.tier < tier - 1);
+        run(loose ? { type: 'merge', from: loose.from, to: loose.to } : { type: 'tap', cell: legalActions(state).taps[0].cell });
+      }
+      const { from, to } = free();
+      run({ type: 'merge', from, to });
+      return to;
+    };
+    for (let i = 0; i < spare; i++) make(2);
+    while (state.status === 'active') {
+      const delivery = legalActions(state).delivers[0];
+      if (delivery) { run({ type: 'deliver', cell: delivery.cell, request: delivery.request }); continue; }
+      make(state.requests.find((q) => !q.done).needs[0].tier);
+    }
+    return state;
+  };
+  const clean = play(0), farmed = play(3);
+  assert.ok(farmed.score.merge <= clean.mergeBudget);
+  assert.ok(clean.score.bonus > farmed.score.bonus);
+  assert.ok(totalScore(clean) >= totalScore(farmed));
 });
