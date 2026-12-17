@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:59.963761+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-09T01:44:34.321992+00:00",
+    "coverArtUpdatedAt": "2026-12-17T09:58:38.085494+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-09T01:44:34.290991+00:00",
+      "deployedAt": "2026-12-17T09:58:38.067532+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.59.0",
+      "engineVersion": "1.62.0",
       "deployWarning": null
     },
     "description": "Generate curiosities, merge matching discoveries, and fulfill requests to restore an explorer's cabinet.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-09T01:44:34.614Z",
-  "sourceCommit": "f47e65b534b660025877694a72b077b6e8826e3c",
-  "bytesReceived": 3343406,
-  "archiveSha256": "4b9d576f1880fca6c572c6b0739373ab813e5cb1cd3b11725138c28b8760f5fa",
+  "publishedAt": "2026-12-17T09:58:38.226Z",
+  "sourceCommit": "117a350ae52f48b9c4531c696c9105a4ecaa2f4d",
+  "bytesReceived": 3343457,
+  "archiveSha256": "0651126a5d80e23c0afeedfeff7d004255fa98e8e6dffc226c1ef06070d4ec1b",
   "indexSha256": "c72ae917453d2f8482602ab1528caecdae849b34035991a9bb21464f69ab64f6",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3343406,
+    "bytesReceived": 3343457,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.59.0",
+    "engineVersion": "1.62.0",
     "deployWarning": null
   },
   "liveVerification": {
